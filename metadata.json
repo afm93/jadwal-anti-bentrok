@@ -1,0 +1,6 @@
+{
+  "name": "Jadwal Mengajar Anti Bentrok",
+  "description": "Aplikasi interaktif penyusun jadwal pelajaran sekolah otomatis anti bentrok dengan dukungan guru multi-mapel, deteksi konflik, edit manual, ekspor Excel & PDF, serta cetak.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

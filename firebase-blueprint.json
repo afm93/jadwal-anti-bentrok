@@ -1,0 +1,431 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "School": {
+      "title": "School",
+      "description": "Identitas sekolah, tahun pelajaran, dan konfigurasi hari serta jam pelajaran.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "npsn": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "headmasterName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "headmasterNip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "curriculumHeadName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "curriculumHeadNip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "academicYear": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "semester": {
+          "type": "string",
+          "enum": ["Ganjil", "Genap"]
+        },
+        "globalMaxJpPerTeacher": {
+          "type": "integer"
+        },
+        "activeDays": {
+          "type": "array",
+          "description": "Daftar hari aktif sekolah (maksimal 7 hari)."
+        },
+        "jpDurationMinutes": {
+          "type": "integer"
+        },
+        "timeSlots": {
+          "type": "array",
+          "description": "Konfigurasi jam pelajaran dan waktu istirahat (maksimal 20 slot)."
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "academicYear",
+        "semester",
+        "globalMaxJpPerTeacher",
+        "activeDays",
+        "jpDurationMinutes",
+        "timeSlots",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Mata pelajaran yang diajarkan di sekolah beserta alokasi JP default.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "defaultJp": {
+          "type": "integer"
+        },
+        "colorKey": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "requiresSpecialRoom": {
+          "type": "boolean"
+        },
+        "defaultRoomName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "schoolId",
+        "code",
+        "name",
+        "defaultJp",
+        "colorKey",
+        "requiresSpecialRoom",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Identitas unik guru yang dapat mengampu satu atau lebih mata pelajaran.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "subjectIds": {
+          "type": "array",
+          "description": "Daftar ID mata pelajaran yang diampu (maksimal 15 mapel)."
+        },
+        "maxJpPerWeek": {
+          "type": "integer"
+        },
+        "unavailableSlots": {
+          "type": "array",
+          "description": "Daftar slot tidak tersedia format Hari|Jam (maksimal 120)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "schoolId",
+        "code",
+        "name",
+        "subjectIds",
+        "maxJpPerWeek",
+        "unavailableSlots",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Classroom": {
+      "title": "Classroom",
+      "description": "Kelas dan rombongan belajar beserta ruang belajar utama.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "grade": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "roomName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "homeroomTeacherId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "schoolId",
+        "name",
+        "grade",
+        "roomName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Penugasan guru pengampu unik untuk satu mata pelajaran di satu kelas beserta alokasi JP.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "jpPerWeek": {
+          "type": "integer"
+        },
+        "roomOverride": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "schoolId",
+        "classId",
+        "subjectId",
+        "teacherId",
+        "jpPerWeek",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassSchedule": {
+      "title": "ClassSchedule",
+      "description": "Jadwal pelajaran tersimpan per kelas berbentuk peta slot ke penugasan.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entries": {
+          "type": "object",
+          "description": "Map slotKey (Hari|SlotId) ke objek jadwal sel (maksimal 100 entri)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "schoolId", "classId", "entries", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated user profile."
+    },
+    "/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/School" },
+      "description": "School identity and time-slot settings owned by one administrator."
+    },
+    "/schools/{schoolId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Subjects belonging to a school."
+    },
+    "/schools/{schoolId}/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/Teacher" },
+      "description": "Unique teacher records supporting multiple subjects."
+    },
+    "/schools/{schoolId}/classrooms/{classId}": {
+      "schema": { "$ref": "#/entities/Classroom" },
+      "description": "Classrooms / rombongan belajar belonging to a school."
+    },
+    "/schools/{schoolId}/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Teacher-subject-class JP allocations."
+    },
+    "/schools/{schoolId}/classSchedules/{classId}": {
+      "schema": { "$ref": "#/entities/ClassSchedule" },
+      "description": "Saved schedule cells per classroom."
+    }
+  }
+}
