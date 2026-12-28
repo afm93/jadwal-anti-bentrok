@@ -34,6 +34,7 @@ import {
   getTeacherMaxJp,
   hasDifferentDayStructures,
   hasScheduleWeek2,
+  isTwoJpCappedSpecialPool,
   resolveRoomPool,
 } from '../lib/scheduler';
 
@@ -268,7 +269,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
             </div>
             <p className="text-xs text-sky-900">
               {lastResult?.rotationReason ||
-                'Ruang khusus (PID-MTK, PID 1–3, Lab IPA) dijadwalkan bergantian secara adil antara Minggu 1 dan Minggu 2 bersama ruang kelas reguler agar bebas bentrok.'}
+                'Ruang khusus (PID-MTK, PID 1–3, Lab IPA) mengambil 2 JP per mapel dan dijadwalkan bergantian secara adil antara Minggu 1 dan Minggu 2 bersama ruang kelas reguler agar bebas bentrok.'}
             </p>
             {lastResult?.rotatedPools && lastResult.rotatedPools.length > 0 && (
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-sky-800 pt-0.5">
@@ -706,7 +707,13 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                 {classAssignments.map((a) => {
                   const subj = subjectById.get(a.subjectId);
                   const t = teacherById.get(a.teacherId);
-                  const roomPool = resolveRoomPool(a, activeClass, subj);
+                  const basePool = resolveRoomPool(a, activeClass, subj);
+                  const roomPool =
+                    isTwoJpCappedSpecialPool(basePool) &&
+                    activeClass.roomName &&
+                    !basePool.some((r) => r.trim().toLowerCase() === activeClass.roomName.trim().toLowerCase())
+                      ? [...basePool, activeClass.roomName]
+                      : basePool;
                   const check = canPlaceSingle(
                     activeSchedule,
                     teacherById,

@@ -161,6 +161,37 @@ export function resolveRoomName(
   return pool.join(', ');
 }
 
+const TWO_JP_CAPPED_ROOM_RE = /pid[\s-]*mtk|pid\s*[123]|lab\s*ipa|\bpid\b/i;
+
+/**
+ * Returns true for room pools whose usage is capped at 2 JP per subject per class:
+ * PID-MTK, PID 1, PID 2, PID 3, and Lab IPA.
+ */
+export function isTwoJpCappedSpecialPool(pool: string[]): boolean {
+  return pool.some((r) => TWO_JP_CAPPED_ROOM_RE.test(r.trim()));
+}
+
+/**
+ * Returns how many JP of an assignment should be scheduled in its special room pool.
+ * - For PID-MTK, PID 1, PID 2, PID 3, and Lab IPA: takes 2 JP per subject (or jpPerWeek if < 2).
+ * - For other special rooms (e.g., Lab Komputer): takes all JP.
+ */
+export function getSpecialRoomTargetJp(
+  assignment: Assignment,
+  classroom: Classroom | undefined,
+  subject: Subject | undefined
+): number {
+  const pool = resolveRoomPool(assignment, classroom, subject);
+  const isSpecial =
+    Boolean(assignment.roomOverride?.trim()) ||
+    Boolean(subject?.requiresSpecialRoom && subject?.defaultRoomName?.trim());
+  if (!isSpecial || pool.length === 0) return 0;
+  if (isTwoJpCappedSpecialPool(pool)) {
+    return Math.min(2, assignment.jpPerWeek);
+  }
+  return assignment.jpPerWeek;
+}
+
 /**
  * Returns all unique rooms referenced by subjects, assignments, classrooms, or scheduled cells.
  */
@@ -407,10 +438,21 @@ export function analyzeFeasibility(
     const cls = classById.get(a.classId);
     const subj = subjectById.get(a.subjectId);
     const pool = resolveRoomPool(a, cls, subj);
-    const pk = poolKey(pool);
-    const cur = poolStats.get(pk) || { display: pool.join(', '), count: pool.length, totalJp: 0 };
-    cur.totalJp += a.jpPerWeek;
-    poolStats.set(pk, cur);
+    const specialTarget = getSpecialRoomTargetJp(a, cls, subj);
+    if (specialTarget > 0) {
+      const pk = poolKey(pool);
+      const cur = poolStats.get(pk) || { display: pool.join(', '), count: pool.length, totalJp: 0 };
+      cur.totalJp += specialTarget;
+      poolStats.set(pk, cur);
+    }
+    const homeroomJp = a.jpPerWeek - specialTarget;
+    if (homeroomJp > 0 && cls?.roomName) {
+      const hPool = [cls.roomName];
+      const hPk = poolKey(hPool);
+      const cur = poolStats.get(hPk) || { display: cls.roomName, count: 1, totalJp: 0 };
+      cur.totalJp += homeroomJp;
+      poolStats.set(hPk, cur);
+    }
   }
   for (const [pk, st] of poolStats.entries()) {
     const cap = st.count * totalWeeklySlots;
@@ -522,18 +564,24 @@ export function detectConflicts(
 
       const roomName = (cell.roomName || cls?.roomName || '').trim();
       if (roomName) {
-        // Check room pool mismatch (special room rules), allowing valid homeroom rotation fallback in 2-week mode
+        // Check room pool mismatch (special room rules).
+        // For 2-JP capped pools (PID-MTK, PID 1-3, Lab IPA), the remaining JP validly use the class's homeroom.
         const allowedPool = resolveRoomPool(asg, cls, subj);
         const allowedLower = allowedPool.map((r) => r.trim().toLowerCase());
-        const isValidFallback = Boolean(
-          cell.isRotatedFallback && cls && roomName.toLowerCase() === cls.roomName.trim().toLowerCase()
-        );
-        if (allowedPool.length > 0 && !allowedLower.includes(roomName.toLowerCase()) && !isValidFallback) {
+        const isHomeroomMatch = Boolean(cls?.roomName && roomName.toLowerCase() === cls.roomName.trim().toLowerCase());
+        const isValidHomeroomPart = Boolean(isTwoJpCappedSpecialPool(allowedPool) && isHomeroomMatch);
+        const isValidFallback = Boolean(cell.isRotatedFallback && isHomeroomMatch);
+        if (
+          allowedPool.length > 0 &&
+          !allowedLower.includes(roomName.toLowerCase()) &&
+          !isValidHomeroomPart &&
+          !isValidFallback
+        ) {
           conflicts.push({
             id: `room_mismatch_${classId}_${slotKey}`,
             severity: 'error',
             type: 'room_mismatch',
-            message: `Ruang Tidak Sesuai: ${subj?.name || cell.subjectId} (${cls?.name || classId}, ${day} ${slotInfo?.label || slotId}) seharusnya di ${allowedPool.join(' / ')}, bukan "${roomName}".`,
+            message: `Ruang Tidak Sesuai: ${subj?.name || cell.subjectId} (${cls?.name || classId}, ${day} ${slotInfo?.label || slotId}) seharusnya di ${allowedPool.join(' / ')}${isTwoJpCappedSpecialPool(allowedPool) && cls?.roomName ? ` atau ${cls.roomName}` : ''}, bukan "${roomName}".`,
             day,
             slotId,
             classIds: [classId],
@@ -662,17 +710,26 @@ interface InternalBlock {
   roomPool: string[];
   poolSignature: string;
   size: number;
+  isSpecialBlock: boolean;
 }
 
-function splitIntoBlocks(jp: number): number[] {
+/**
+ * Splits weekly JP into preferred consecutive meeting blocks:
+ * - 1 JP -> [1]
+ * - 2 JP -> [2]
+ * - 3 JP -> [2, 1]
+ * - 4 JP -> [2, 2]
+ * - 5 JP -> [2, 2, 1]
+ * - 6 JP -> [2, 2, 2]
+ */
+export function splitIntoBlocks(jp: number): number[] {
   const blocks: number[] = [];
-  let rem = jp;
-  while (rem >= 3) {
+  let rem = Math.max(0, Math.round(jp));
+  while (rem >= 2) {
     blocks.push(2);
     rem -= 2;
   }
-  if (rem === 2) blocks.push(2);
-  else if (rem === 1) blocks.push(1);
+  if (rem === 1) blocks.push(1);
   return blocks;
 }
 
@@ -841,6 +898,8 @@ export function generateSchedule(
   // Build locked seed grid (respecting strictly valid locked cells only)
   const baseGrid: ScheduleGrid = {};
   const lockedCountByAssignment = new Map<string, number>();
+  const lockedSpecialCountByAssignment = new Map<string, number>();
+  const baseCellPools = new Map<string, string[]>(); // `${classId}|${slotKey}` -> allowed pool
   for (const cls of classrooms) {
     baseGrid[cls.id] = {};
   }
@@ -853,20 +912,27 @@ export function generateSchedule(
         const asg = assignmentById.get(c.assignmentId);
         if (!asg) continue;
         const subj = subjectById.get(asg.subjectId);
-        const allowedPool = resolveRoomPool(asg, cls, subj);
-        const targetRoom = allowedPool.some((r) => r.toLowerCase() === c.roomName.trim().toLowerCase())
-          ? c.roomName
-          : allowedPool;
+        const specialPool = resolveRoomPool(asg, cls, subj);
+        const isSpecialCell = specialPool.some((r) => r.trim().toLowerCase() === c.roomName.trim().toLowerCase());
+        const isHomeroomCell =
+          isTwoJpCappedSpecialPool(specialPool) &&
+          cls.roomName &&
+          c.roomName.trim().toLowerCase() === cls.roomName.trim().toLowerCase();
+        const targetRoom = isSpecialCell || isHomeroomCell ? c.roomName : specialPool;
         const check = canPlaceSingle(baseGrid, teacherById, cls.id, c.teacherId, targetRoom, sk, teacherMaxMap);
         if (check.ok && check.assignedRoom) {
           baseGrid[cls.id][sk] = { ...c, roomName: check.assignedRoom, locked: true };
+          baseCellPools.set(`${cls.id}|${sk}`, isHomeroomCell ? [cls.roomName] : specialPool);
           lockedCountByAssignment.set(asg.id, (lockedCountByAssignment.get(asg.id) || 0) + 1);
+          if (isSpecialCell && getSpecialRoomTargetJp(asg, cls, subj) > 0) {
+            lockedSpecialCountByAssignment.set(asg.id, (lockedSpecialCountByAssignment.get(asg.id) || 0) + 1);
+          }
         }
       }
     }
   }
 
-  // Compute scarcity scores for ordering
+  // Compute scarcity scores for ordering (counting ONLY actual special-room JP against special pools)
   const loadMap = getTeacherLoadMap(school, teachers, assignments, {});
   const poolDemand = new Map<string, { demand: number; size: number }>();
   const classDemand = new Map<string, number>();
@@ -877,17 +943,21 @@ export function generateSchedule(
     const subj = subjectById.get(a.subjectId);
     const pool = resolveRoomPool(a, cls, subj);
     poolByAssignmentId.set(a.id, pool);
-    const pk = poolKey(pool);
-    const cur = poolDemand.get(pk) || { demand: 0, size: pool.length };
-    cur.demand += a.jpPerWeek;
-    poolDemand.set(pk, cur);
+    const specialTarget = getSpecialRoomTargetJp(a, cls, subj);
+    if (specialTarget > 0) {
+      const pk = poolKey(pool);
+      const cur = poolDemand.get(pk) || { demand: 0, size: pool.length };
+      cur.demand += specialTarget;
+      poolDemand.set(pk, cur);
+    }
+    const homeJp = a.jpPerWeek - specialTarget;
+    if (homeJp > 0 && cls?.roomName) {
+      const hPk = poolKey([cls.roomName]);
+      const cur = poolDemand.get(hPk) || { demand: 0, size: 1 };
+      cur.demand += homeJp;
+      poolDemand.set(hPk, cur);
+    }
     classDemand.set(a.classId, (classDemand.get(a.classId) || 0) + a.jpPerWeek);
-  }
-
-  // Compute expected max non-pool usage per slot for tight pools (e.g., PID 1/2/3 at 120/120 JP!)
-  const poolMaxPerSlot = new Map<string, number>();
-  for (const [pk, info] of poolDemand.entries()) {
-    poolMaxPerSlot.set(pk, info.size);
   }
 
   const validAssignments = assignments.filter((a) => a.teacherId && teacherById.has(a.teacherId) && classById.has(a.classId));
@@ -895,16 +965,20 @@ export function generateSchedule(
 
   let bestGrid: ScheduleGrid = cloneGrid(baseGrid);
   let bestPlacedCount = -1;
+  let bestBlockPenalty = Number.MAX_SAFE_INTEGER;
   let bestUnplacedBlocks: InternalBlock[] = [];
   let attemptsUsed = 0;
 
   const MAX_RESTARTS = 40;
+  const BLOCK_PRESERVING_RESTARTS = 24;
   const totalWeeklySlots = slotKeyList.length;
 
   for (let attempt = 1; attempt <= MAX_RESTARTS; attempt++) {
     attemptsUsed = attempt;
     const rng = createRng(1009 + attempt * 7919);
     const grid = cloneGrid(baseGrid);
+    const cellPoolMap = new Map<string, string[]>(baseCellPools);
+    let brokenPairs = 0;
 
     const teacherBusy = new Map<string, Set<string>>();
     const roomBusy = new Map<string, Set<string>>();
@@ -914,11 +988,12 @@ export function generateSchedule(
     const slotPoolUsage = new Map<string, Map<string, number>>(); // slotKey -> poolSig -> count
     const slotTotalBusy = new Map<string, number>();
 
-    const getAssignmentPool = (assignmentId: string, fallbackRoom: string): string[] =>
-      poolByAssignmentId.get(assignmentId) || [fallbackRoom];
-
-    const markCell = (classId: string, sk: string, day: DayName, cell: ScheduleCell) => {
+    const markCell = (classId: string, sk: string, day: DayName, cell: ScheduleCell, allowedPool?: string[]) => {
       grid[classId][sk] = cell;
+      const effectivePool =
+        allowedPool || cellPoolMap.get(`${classId}|${sk}`) || poolByAssignmentId.get(cell.assignmentId) || [cell.roomName];
+      cellPoolMap.set(`${classId}|${sk}`, effectivePool);
+
       if (!teacherBusy.has(sk)) teacherBusy.set(sk, new Set());
       teacherBusy.get(sk)!.add(cell.teacherId);
       const rLow = cell.roomName.trim().toLowerCase();
@@ -936,17 +1011,19 @@ export function generateSchedule(
       const csd = classSubjDayCount.get(cdk)!;
       csd.set(cell.subjectId, (csd.get(cell.subjectId) || 0) + 1);
 
-      const pk = poolKey(getAssignmentPool(cell.assignmentId, cell.roomName));
+      const pk = poolKey(effectivePool);
       if (!slotPoolUsage.has(sk)) slotPoolUsage.set(sk, new Map());
       const spu = slotPoolUsage.get(sk)!;
       spu.set(pk, (spu.get(pk) || 0) + 1);
       slotTotalBusy.set(sk, (slotTotalBusy.get(sk) || 0) + 1);
     };
 
-    const unmarkCell = (classId: string, sk: string, day: DayName) => {
+    const unmarkCell = (classId: string, sk: string, day: DayName): string[] => {
       const cell = grid[classId][sk];
-      if (!cell) return;
+      const existingPool = cellPoolMap.get(`${classId}|${sk}`) || (cell ? poolByAssignmentId.get(cell.assignmentId) : undefined) || ['Ruang Kelas'];
+      if (!cell) return existingPool;
       delete grid[classId][sk];
+      cellPoolMap.delete(`${classId}|${sk}`);
       teacherBusy.get(sk)?.delete(cell.teacherId);
       const rLow = cell.roomName.trim().toLowerCase();
       if (rLow) roomBusy.get(sk)?.delete(rLow);
@@ -956,10 +1033,11 @@ export function generateSchedule(
       const csd = classSubjDayCount.get(`${classId}|${day}`);
       if (csd) csd.set(cell.subjectId, Math.max(0, (csd.get(cell.subjectId) || 1) - 1));
 
-      const pk = poolKey(getAssignmentPool(cell.assignmentId, cell.roomName));
+      const pk = poolKey(existingPool);
       const spu = slotPoolUsage.get(sk);
       if (spu) spu.set(pk, Math.max(0, (spu.get(pk) || 1) - 1));
       slotTotalBusy.set(sk, Math.max(0, (slotTotalBusy.get(sk) || 1) - 1));
+      return existingPool;
     };
 
     // Seed with locked cells
@@ -967,7 +1045,7 @@ export function generateSchedule(
       const slots = grid[cid];
       for (const sk of Object.keys(slots)) {
         const { day } = parseSlotKey(sk);
-        markCell(cid, sk, day, slots[sk]);
+        markCell(cid, sk, day, slots[sk], baseCellPools.get(`${cid}|${sk}`));
       }
     }
 
@@ -1002,40 +1080,94 @@ export function generateSchedule(
       return pickFreeRoom(roomPool, sk, preferRoom);
     };
 
-    // Build blocks (first 16 restarts favor 2-JP blocks; later restarts split to 1-JP for guaranteed maximum packing!)
+    // Build blocks:
+    // - Always split JP as 2 -> [2], 3 -> [2, 1], 4 -> [2, 2], 5 -> [2, 2, 1], 6 -> [2, 2, 2].
+    // - For PID-MTK, PID 1-3, and Lab IPA: assign 2 JP per subject to the special room pool,
+    //   and the remaining JP to the class's regular homeroom!
+    // - Attempts 1..24 keep 2-JP blocks intact; attempts 25..40 allow 1-JP splitting only as last resort.
     const blocks: InternalBlock[] = [];
     for (const a of validAssignments) {
+      const cls = classById.get(a.classId);
+      const subj = subjectById.get(a.subjectId);
       const lockedCnt = lockedCountByAssignment.get(a.id) || 0;
-      const rem = Math.max(0, a.jpPerWeek - lockedCnt);
-      if (rem === 0) continue;
-      const pool = poolByAssignmentId.get(a.id)!;
-      const pk = poolKey(pool);
-      const sizes = attempt > 16 ? Array(rem).fill(1) : splitIntoBlocks(rem);
-      for (const sz of sizes) {
-        blocks.push({
-          assignment: a,
-          classId: a.classId,
-          subjectId: a.subjectId,
-          teacherId: a.teacherId,
-          roomPool: pool,
-          poolSignature: pk,
-          size: sz,
-        });
+      const lockedSpec = lockedSpecialCountByAssignment.get(a.id) || 0;
+      const remTotal = Math.max(0, a.jpPerWeek - lockedCnt);
+      if (remTotal === 0) continue;
+
+      const specialPool = poolByAssignmentId.get(a.id)!;
+      const homeroomPool = [cls?.roomName || 'Ruang Kelas'];
+      const specialTarget = getSpecialRoomTargetJp(a, cls, subj);
+      const isCapped = isTwoJpCappedSpecialPool(specialPool);
+
+      let remSpecialBudget = Math.max(0, Math.min(remTotal, specialTarget - lockedSpec));
+      const useIntactBlocks = attempt <= BLOCK_PRESERVING_RESTARTS;
+
+      if (!isCapped) {
+        // Non-capped (regular homeroom or Lab Komputer): all blocks share the same pool
+        const isSpec = specialTarget > 0;
+        const sizes = useIntactBlocks ? splitIntoBlocks(remTotal) : Array(remTotal).fill(1);
+        const targetPool = isSpec ? specialPool : homeroomPool;
+        const pk = poolKey(targetPool);
+        for (const sz of sizes) {
+          blocks.push({
+            assignment: a,
+            classId: a.classId,
+            subjectId: a.subjectId,
+            teacherId: a.teacherId,
+            roomPool: targetPool,
+            poolSignature: pk,
+            size: sz,
+            isSpecialBlock: isSpec,
+          });
+        }
+      } else {
+        // Capped pool (PID-MTK, PID 1-3, Lab IPA): split special JP (max 2) and remaining homeroom JP cleanly
+        const remHome = Math.max(0, remTotal - remSpecialBudget);
+        const specSizes = useIntactBlocks ? splitIntoBlocks(remSpecialBudget) : Array(remSpecialBudget).fill(1);
+        const homeSizes = useIntactBlocks ? splitIntoBlocks(remHome) : Array(remHome).fill(1);
+        const specPk = poolKey(specialPool);
+        const homePk = poolKey(homeroomPool);
+        for (const sz of specSizes) {
+          blocks.push({
+            assignment: a,
+            classId: a.classId,
+            subjectId: a.subjectId,
+            teacherId: a.teacherId,
+            roomPool: specialPool,
+            poolSignature: specPk,
+            size: sz,
+            isSpecialBlock: true,
+          });
+        }
+        for (const sz of homeSizes) {
+          blocks.push({
+            assignment: a,
+            classId: a.classId,
+            subjectId: a.subjectId,
+            teacherId: a.teacherId,
+            roomPool: homeroomPool,
+            poolSignature: homePk,
+            size: sz,
+            isSpecialBlock: false,
+          });
+        }
       }
     }
 
-    // MRV sort: prioritize tight room pools (e.g., PID 1/2/3 when 100% utilized!) + scarce teachers + larger blocks
+    // MRV sort: always pack all 2-JP blocks BEFORE 1-JP blocks so days aren't fragmented into odd holes,
+    // then prioritize tight special pools (PID/Lab) and scarce teachers.
     blocks.sort((b1, b2) => {
+      if (b1.size !== b2.size) return b2.size - b1.size;
       const l1 = loadMap.get(b1.teacherId);
       const l2 = loadMap.get(b2.teacherId);
       const scar1 = l1 ? l1.assignedJp / Math.max(1, l1.availableSlotsCount) : 0;
       const scar2 = l2 ? l2.assignedJp / Math.max(1, l2.availableSlotsCount) : 0;
       const p1 = poolDemand.get(b1.poolSignature);
       const p2 = poolDemand.get(b2.poolSignature);
-      const pr1 = p1 ? p1.demand / Math.max(1, p1.size * totalWeeklySlots) : 0;
-      const pr2 = p2 ? p2.demand / Math.max(1, p2.size * totalWeeklySlots) : 0;
-      const s1 = pr1 * 5.0 + scar1 * 4.0 + b1.size * 0.7 + (rng() - 0.5) * 0.4;
-      const s2 = pr2 * 5.0 + scar2 * 4.0 + b2.size * 0.7 + (rng() - 0.5) * 0.4;
+      const pr1 = b1.isSpecialBlock && p1 ? p1.demand / Math.max(1, p1.size * totalWeeklySlots) : 0;
+      const pr2 = b2.isSpecialBlock && p2 ? p2.demand / Math.max(1, p2.size * totalWeeklySlots) : 0;
+      const s1 = (b1.isSpecialBlock ? 1.5 : 0) + pr1 * 5.0 + scar1 * 4.0 + (rng() - 0.5) * 0.4;
+      const s2 = (b2.isSpecialBlock ? 1.5 : 0) + pr2 * 5.0 + scar2 * 4.0 + (rng() - 0.5) * 0.4;
       return s2 - s1;
     });
 
@@ -1054,7 +1186,7 @@ export function generateSchedule(
       const pInfo = poolDemand.get(poolSig);
       const poolRatio = pInfo ? poolUsage / Math.max(1, pInfo.size) : 0;
       const nonPoolUsage = (slotTotalBusy.get(sk) || 0) - poolUsage;
-      return subjDayCnt * 22 + tDayCnt * 3 + poolRatio * 10 + nonPoolUsage * 1.2 + orderIdx * 0.1 + rng() * 0.9;
+      return subjDayCnt * 250 + tDayCnt * 3 + poolRatio * 10 + nonPoolUsage * 1.2 + orderIdx * 0.1 + rng() * 0.9;
     };
 
     const unplacedUnits: InternalBlock[] = [];
@@ -1076,30 +1208,46 @@ export function generateSchedule(
             if (!r2) continue;
             const sameRoomBonus = r1.toLowerCase() === r2.toLowerCase() ? 0 : 1.5;
             const brkPenalty = dayBreaks?.has(s2.id) ? 6 : 0;
+            // Mildly prefer even-aligned pairs (0-1, 2-3, 4-5, ...) so 8-slot days don't get fragmented
+            const alignPenalty = i % 2 === 1 ? 8 : 0;
             const sc =
               scoreSinglePlacement(blk.classId, blk.subjectId, blk.teacherId, blk.poolSignature, sk1, day, i) +
               sameRoomBonus +
-              brkPenalty;
+              brkPenalty +
+              alignPenalty;
             if (!bestPair || sc < bestPair.score) {
               bestPair = { day, sk1, sk2, r1, r2, score: sc };
             }
           }
         }
         if (bestPair) {
-          markCell(blk.classId, bestPair.sk1, bestPair.day, {
-            assignmentId: blk.assignment.id,
-            subjectId: blk.subjectId,
-            teacherId: blk.teacherId,
-            roomName: bestPair.r1,
-          });
-          markCell(blk.classId, bestPair.sk2, bestPair.day, {
-            assignmentId: blk.assignment.id,
-            subjectId: blk.subjectId,
-            teacherId: blk.teacherId,
-            roomName: bestPair.r2,
-          });
+          markCell(
+            blk.classId,
+            bestPair.sk1,
+            bestPair.day,
+            {
+              assignmentId: blk.assignment.id,
+              subjectId: blk.subjectId,
+              teacherId: blk.teacherId,
+              roomName: bestPair.r1,
+            },
+            blk.roomPool
+          );
+          markCell(
+            blk.classId,
+            bestPair.sk2,
+            bestPair.day,
+            {
+              assignmentId: blk.assignment.id,
+              subjectId: blk.subjectId,
+              teacherId: blk.teacherId,
+              roomName: bestPair.r2,
+            },
+            blk.roomPool
+          );
           continue;
         } else {
+          brokenPairs += 1;
           unplacedUnits.push({ ...blk, size: 1 }, { ...blk, size: 1 });
           continue;
         }
@@ -1116,12 +1264,18 @@ export function generateSchedule(
           }
         }
         if (bestSlot) {
-          markCell(blk.classId, bestSlot.sk, bestSlot.day, {
-            assignmentId: blk.assignment.id,
-            subjectId: blk.subjectId,
-            teacherId: blk.teacherId,
-            roomName: bestSlot.room,
-          });
+          markCell(
+            blk.classId,
+            bestSlot.sk,
+            bestSlot.day,
+            {
+              assignmentId: blk.assignment.id,
+              subjectId: blk.subjectId,
+              teacherId: blk.teacherId,
+              roomName: bestSlot.room,
+            },
+            blk.roomPool
+          );
         } else {
           unplacedUnits.push({ ...blk, size: 1 });
         }
@@ -1133,16 +1287,29 @@ export function generateSchedule(
     for (const unit of unplacedUnits) {
       let placed = false;
 
-      // 1) Try direct open slot
-      for (const s of shuffleWithSeed(slotKeyList, rng)) {
+      const sortBySubjectDay = <T extends { day: DayName }>(arr: T[], cid: string, sid: string): T[] =>
+        shuffleWithSeed(arr, rng).sort(
+          (a, b) =>
+            (classSubjDayCount.get(`${cid}|${a.day}`)?.get(sid) || 0) -
+            (classSubjDayCount.get(`${cid}|${b.day}`)?.get(sid) || 0)
+        );
+
+      // 1) Try direct open slot (preferring days without the same subject!)
+      for (const s of sortBySubjectDay(slotKeyList, unit.classId, unit.subjectId)) {
         const room = canFitSingleFast(unit.classId, unit.teacherId, unit.roomPool, s.key);
         if (room) {
-          markCell(unit.classId, s.key, s.day, {
-            assignmentId: unit.assignment.id,
-            subjectId: unit.subjectId,
-            teacherId: unit.teacherId,
-            roomName: room,
-          });
+          markCell(
+            unit.classId,
+            s.key,
+            s.day,
+            {
+              assignmentId: unit.assignment.id,
+              subjectId: unit.subjectId,
+              teacherId: unit.teacherId,
+              roomName: room,
+            },
+            unit.roomPool
+          );
           placed = true;
           break;
         }
@@ -1154,40 +1321,50 @@ export function generateSchedule(
         continue;
       }
 
-      const classOpenSlots = shuffleWithSeed(slotKeyList.filter((s) => !grid[unit.classId][s.key]), rng);
-      const classFilledSlots = shuffleWithSeed(
+      const classOpenSlots = sortBySubjectDay(
+        slotKeyList.filter((s) => !grid[unit.classId][s.key]),
+        unit.classId,
+        unit.subjectId
+      );
+      const classFilledSlots = sortBySubjectDay(
         slotKeyList.filter((s) => {
           const c = grid[unit.classId][s.key];
           return c && !c.locked;
         }),
-        rng
+        unit.classId,
+        unit.subjectId
       );
 
       // 2) Try swapping out one non-locked cell in the SAME class to another open slot
       for (const candTarget of classFilledSlots) {
         const victim = grid[unit.classId][candTarget.key];
         if (!victim) continue;
-        const victimPool = getAssignmentPool(victim.assignmentId, victim.roomName);
-        unmarkCell(unit.classId, candTarget.key, candTarget.day);
+        const victimPool = unmarkCell(unit.classId, candTarget.key, candTarget.day);
         const unitRoom = canFitSingleFast(unit.classId, unit.teacherId, unit.roomPool, candTarget.key);
         if (unitRoom) {
-          for (const altSlot of classOpenSlots) {
+          for (const altSlot of sortBySubjectDay(classOpenSlots, unit.classId, victim.subjectId)) {
             const victimRoom = canFitSingleFast(unit.classId, victim.teacherId, victimPool, altSlot.key);
             if (victimRoom) {
-              markCell(unit.classId, altSlot.key, altSlot.day, { ...victim, roomName: victimRoom });
-              markCell(unit.classId, candTarget.key, candTarget.day, {
-                assignmentId: unit.assignment.id,
-                subjectId: unit.subjectId,
-                teacherId: unit.teacherId,
-                roomName: unitRoom,
-              });
+              markCell(unit.classId, altSlot.key, altSlot.day, { ...victim, roomName: victimRoom }, victimPool);
+              markCell(
+                unit.classId,
+                candTarget.key,
+                candTarget.day,
+                {
+                  assignmentId: unit.assignment.id,
+                  subjectId: unit.subjectId,
+                  teacherId: unit.teacherId,
+                  roomName: unitRoom,
+                },
+                unit.roomPool
+              );
               placed = true;
               break;
             }
           }
           if (placed) break;
         }
-        markCell(unit.classId, candTarget.key, candTarget.day, victim);
+        markCell(unit.classId, candTarget.key, candTarget.day, victim, victimPool);
       }
       if (placed) continue;
 
@@ -1208,36 +1385,39 @@ export function generateSchedule(
         }
 
         for (const cand of shuffleWithSeed(candidates, rng)) {
-          const candPool = getAssignmentPool(cand.cell.assignmentId, cand.cell.roomName);
-          unmarkCell(cand.cid, openSlot.key, openSlot.day);
+          const candPool = unmarkCell(cand.cid, openSlot.key, openSlot.day);
           const unitRoom = canFitSingleFast(unit.classId, unit.teacherId, unit.roomPool, openSlot.key);
           if (unitRoom) {
-            // Try moving cand to an open slot of cand.cid
             for (const altSlot of shuffleWithSeed(slotKeyList, rng)) {
               if (altSlot.key === openSlot.key) continue;
               const candRoom = canFitSingleFast(cand.cid, cand.cell.teacherId, candPool, altSlot.key);
               if (candRoom) {
-                markCell(cand.cid, altSlot.key, altSlot.day, { ...cand.cell, roomName: candRoom });
-                markCell(unit.classId, openSlot.key, openSlot.day, {
-                  assignmentId: unit.assignment.id,
-                  subjectId: unit.subjectId,
-                  teacherId: unit.teacherId,
-                  roomName: unitRoom,
-                });
+                markCell(cand.cid, altSlot.key, altSlot.day, { ...cand.cell, roomName: candRoom }, candPool);
+                markCell(
+                  unit.classId,
+                  openSlot.key,
+                  openSlot.day,
+                  {
+                    assignmentId: unit.assignment.id,
+                    subjectId: unit.subjectId,
+                    teacherId: unit.teacherId,
+                    roomName: unitRoom,
+                  },
+                  unit.roomPool
+                );
                 placed = true;
                 break;
               }
             }
             if (placed) break;
           }
-          markCell(cand.cid, openSlot.key, openSlot.day, cand.cell);
+          markCell(cand.cid, openSlot.key, openSlot.day, cand.cell, candPool);
         }
         if (placed) break;
       }
 
       if (!placed) {
-        // 4) Two-class balance swap: move a cell from same pool in another class into its open slot, freeing a room!
-        // Specifically swap (otherClass, openSlot, inSamePool) <-> (otherClass, someSlot, NOT inSamePool)
+        // 4) Two-class balance swap: move a cell from same pool in another class to free a room
         for (const openSlot of classOpenSlots) {
           const t = teacherById.get(unit.teacherId);
           if (!t || t.unavailableSlots.includes(openSlot.key)) continue;
@@ -1255,30 +1435,32 @@ export function generateSchedule(
               if (!cB || cB.locked) continue;
               if (unitPoolLower.has(cB.roomName.trim().toLowerCase())) continue;
 
-              const poolA = getAssignmentPool(cA.assignmentId, cA.roomName);
-              const poolB = getAssignmentPool(cB.assignmentId, cB.roomName);
-
-              unmarkCell(otherCid, openSlot.key, openSlot.day);
-              unmarkCell(otherCid, sB.key, sB.day);
+              const poolA = unmarkCell(otherCid, openSlot.key, openSlot.day);
+              const poolB = unmarkCell(otherCid, sB.key, sB.day);
 
               const rBAtOpen = canFitSingleFast(otherCid, cB.teacherId, poolB, openSlot.key);
               const rAAtB = canFitSingleFast(otherCid, cA.teacherId, poolA, sB.key);
               const unitRoom = rBAtOpen ? canFitSingleFast(unit.classId, unit.teacherId, unit.roomPool, openSlot.key) : null;
 
               if (rBAtOpen && rAAtB) {
-                // Temporarily place swapped cells in otherCid to verify unit fits cleanly
-                markCell(otherCid, openSlot.key, openSlot.day, { ...cB, roomName: rBAtOpen });
-                markCell(otherCid, sB.key, sB.day, { ...cA, roomName: rAAtB });
+                markCell(otherCid, openSlot.key, openSlot.day, { ...cB, roomName: rBAtOpen }, poolB);
+                markCell(otherCid, sB.key, sB.day, { ...cA, roomName: rAAtB }, poolA);
                 const checkUnit = unitRoom
                   ? canFitSingleFast(unit.classId, unit.teacherId, unit.roomPool, openSlot.key)
                   : null;
                 if (checkUnit) {
-                  markCell(unit.classId, openSlot.key, openSlot.day, {
-                    assignmentId: unit.assignment.id,
-                    subjectId: unit.subjectId,
-                    teacherId: unit.teacherId,
-                    roomName: checkUnit,
-                  });
+                  markCell(
+                    unit.classId,
+                    openSlot.key,
+                    openSlot.day,
+                    {
+                      assignmentId: unit.assignment.id,
+                      subjectId: unit.subjectId,
+                      teacherId: unit.teacherId,
+                      roomName: checkUnit,
+                    },
+                    unit.roomPool
+                  );
                   placed = true;
                   break;
                 }
@@ -1286,8 +1468,8 @@ export function generateSchedule(
                 unmarkCell(otherCid, sB.key, sB.day);
               }
 
-              markCell(otherCid, openSlot.key, openSlot.day, cA);
-              markCell(otherCid, sB.key, sB.day, cB);
+              markCell(otherCid, openSlot.key, openSlot.day, cA, poolA);
+              markCell(otherCid, sB.key, sB.day, cB, poolB);
             }
             if (placed) break;
           }
@@ -1305,14 +1487,42 @@ export function generateSchedule(
       placedCount += Object.keys(grid[cid]).length;
     }
 
-    if (placedCount > bestPlacedCount) {
+    // Count assignments whose daily JP distribution does not match splitIntoBlocks(jpPerWeek)
+    let daySplitMismatches = 0;
+    for (const a of validAssignments) {
+      const cells = grid[a.classId] || {};
+      const byDay = new Map<string, number>();
+      for (const sk of Object.keys(cells)) {
+        if (cells[sk]?.assignmentId === a.id) {
+          const { day } = parseSlotKey(sk);
+          byDay.set(day, (byDay.get(day) || 0) + 1);
+        }
+      }
+      const actual = Array.from(byDay.values()).sort((x, y) => y - x);
+      const expected = splitIntoBlocks(a.jpPerWeek);
+      if (actual.length !== expected.length || actual.some((v, idx) => v !== expected[idx])) {
+        daySplitMismatches += 1;
+      }
+    }
+
+    const effectivePenalty =
+      (attempt <= BLOCK_PRESERVING_RESTARTS ? 0 : 1000) + brokenPairs * 20 + daySplitMismatches;
+
+    if (
+      placedCount > bestPlacedCount ||
+      (placedCount === bestPlacedCount && effectivePenalty < bestBlockPenalty)
+    ) {
       bestPlacedCount = placedCount;
+      bestBlockPenalty = effectivePenalty;
       bestGrid = grid;
       bestUnplacedBlocks = stillUnplaced;
     }
 
     const validTotal = validAssignments.reduce((acc, a) => acc + a.jpPerWeek, 0);
-    if (placedCount === validTotal) {
+    if (placedCount === validTotal && effectivePenalty === 0) {
+      break;
+    }
+    if (placedCount === validTotal && attempt > BLOCK_PRESERVING_RESTARTS) {
       break;
     }
   }
@@ -1385,13 +1595,18 @@ export function generateSchedule(
 }
 
 function isPriorityAlternatingPool(pool: string[]): boolean {
-  return pool.some((r) => /pid[\s-]*mtk|pid\s*[123]|lab\s*ipa|\bpid\b/i.test(r.trim()));
+  return isTwoJpCappedSpecialPool(pool);
 }
 
 /**
  * Generates a single-week schedule when room capacities fit, or automatically builds an
  * alternating 2-week schedule (Minggu 1 & Minggu 2) whenever PID-MTK, PID 1/2/3, Lab IPA,
  * or another special room pool cannot fit all classes in a single week.
+ *
+ * Rules enforced:
+ * - JP block splitting: 2 -> [2], 3 -> [2,1], 4 -> [2,2], 5 -> [2,2,1], 6 -> [2,2,2].
+ * - PID-MTK, PID 1, PID 2, PID 3, and Lab IPA allocate 2 JP per subject per class;
+ *   remaining JP stay in the class's regular homeroom.
  */
 export function generateSmartSchedule(
   school: SchoolConfig,
@@ -1406,17 +1621,14 @@ export function generateSmartSchedule(
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const classById = new Map(classrooms.map((c) => [c.id, c]));
 
-  // Analyze room pool demand vs single-week capacity
+  // Analyze room pool demand (2 JP per subject for PID-MTK, PID 1-3, Lab IPA) vs single-week capacity
   const poolInfoMap = new Map<string, { pool: string[]; demandJp: number; capacity: number; priority: boolean }>();
   for (const a of assignments) {
     const cls = classById.get(a.classId);
     const subj = subjectById.get(a.subjectId);
     const pool = resolveRoomPool(a, cls, subj);
-    if (pool.length === 0) continue;
-    const isSpecial =
-      Boolean(a.roomOverride?.trim()) ||
-      Boolean(subj?.requiresSpecialRoom && subj?.defaultRoomName?.trim());
-    if (!isSpecial) continue;
+    const targetJp = getSpecialRoomTargetJp(a, cls, subj);
+    if (targetJp <= 0 || pool.length === 0) continue;
 
     const pk = poolKey(pool);
     const cur = poolInfoMap.get(pk) || {
@@ -1425,7 +1637,7 @@ export function generateSmartSchedule(
       capacity: pool.length * totalWeeklySlots,
       priority: isPriorityAlternatingPool(pool),
     };
-    cur.demandJp += a.jpPerWeek;
+    cur.demandJp += targetJp;
     poolInfoMap.set(pk, cur);
   }
 
@@ -1494,7 +1706,7 @@ export function generateSmartSchedule(
     );
   }
 
-  // Build base clash-free timetable (teacher + class + non-overflowing rooms) by relaxing overflowing pools to each class's unique homeroom
+  // Build base clash-free timetable (teacher + class + non-overflowing rooms + intact 2-JP blocks)
   const relaxedAssignments: Assignment[] = assignments.map((a) => {
     const cls = classById.get(a.classId);
     const subj = subjectById.get(a.subjectId);
@@ -1506,7 +1718,6 @@ export function generateSmartSchedule(
     return a;
   });
 
-  // Also relax preserved locked cells if they came from overflowing pools
   let relaxedLocked: ScheduleGrid | undefined;
   if (preserveLockedFrom) {
     relaxedLocked = {};
@@ -1527,7 +1738,6 @@ export function generateSmartSchedule(
     }
   }
 
-  // Note: for base solver, pass subjects with special room cleared for overflowing pools ONLY where assignment has override (already handled by roomOverride = cls.roomName!)
   const baseResult = generateSchedule(
     school,
     teachers,
@@ -1537,27 +1747,138 @@ export function generateSmartSchedule(
     relaxedLocked
   );
 
-  // Fairly allocate overflowing special room pools across Minggu 1 & Minggu 2
+  // Initialize Minggu 1 & Minggu 2 with the exact base timetable (homeroom by default)
   const gridWeek1: ScheduleGrid = {};
   const gridWeek2: ScheduleGrid = {};
   for (const cls of classrooms) {
     gridWeek1[cls.id] = {};
     gridWeek2[cls.id] = {};
-  }
-
-  // Collect all slotKeys in deterministic order
-  const orderedSlotKeys: string[] = [];
-  for (const day of school.activeDays) {
-    for (const slot of getLessonSlotsForDay(school, day)) {
-      orderedSlotKeys.push(makeSlotKey(day, slot.id));
+    const cells = baseResult.grid[cls.id] || {};
+    for (const sk of Object.keys(cells)) {
+      const c = cells[sk];
+      const clean: ScheduleCell = {
+        assignmentId: c.assignmentId,
+        subjectId: c.subjectId,
+        teacherId: c.teacherId,
+        roomName: c.roomName || cls.roomName,
+        locked: c.locked,
+      };
+      gridWeek1[cls.id][sk] = { ...clean };
+      gridWeek2[cls.id][sk] = { ...clean };
     }
   }
 
+  // Track used rooms per slot across both weeks (seeded with non-overflowing cells)
   const assignmentById = new Map(assignments.map((a) => [a.id, a]));
-  const w1SpecialCount = new Map<string, number>(); // `${classId}__${pk}`
-  const w2SpecialCount = new Map<string, number>();
-  const w1PoolRoomUsage = new Map<string, number>(); // `${pk}__${roomLower}`
-  const w2PoolRoomUsage = new Map<string, number>();
+  const w1UsedBySlot = new Map<string, Set<string>>();
+  const w2UsedBySlot = new Map<string, Set<string>>();
+  const markUsed = (map: Map<string, Set<string>>, sk: string, room: string) => {
+    const clean = room.trim().toLowerCase();
+    if (!clean) return;
+    if (!map.has(sk)) map.set(sk, new Set());
+    map.get(sk)!.add(clean);
+  };
+  const unmarkUsed = (map: Map<string, Set<string>>, sk: string, room: string) => {
+    map.get(sk)?.delete(room.trim().toLowerCase());
+  };
+
+  // Identify ONE target block (up to 2 JP, preferring consecutive same-day pair!) per overflowing assignment
+  interface CompetingBlock {
+    classId: string;
+    cls: Classroom | undefined;
+    assignmentId: string;
+    subjectId: string;
+    teacherId: string;
+    poolKey: string;
+    pool: string[];
+    slotKeys: string[]; // length 1 or 2 (usually 2 consecutive slots!)
+    dayIdx: number;
+    slotOrderIdx: number;
+  }
+
+  const slotIndexMap = new Map<string, { dayIdx: number; orderIdx: number; globalIdx: number }>();
+  let globalIdx = 0;
+  school.activeDays.forEach((day, dayIdx) => {
+    getLessonSlotsForDay(school, day).forEach((slot, orderIdx) => {
+      slotIndexMap.set(makeSlotKey(day, slot.id), { dayIdx, orderIdx, globalIdx });
+      globalIdx += 1;
+    });
+  });
+
+  const competingBlocks: CompetingBlock[] = [];
+  for (const cls of classrooms) {
+    const cells = baseResult.grid[cls.id] || {};
+    const byAsg = new Map<string, string[]>();
+    for (const sk of Object.keys(cells)) {
+      const c = cells[sk];
+      const asg = assignmentById.get(c.assignmentId);
+      const subj = subjectById.get(c.subjectId);
+      const pool = resolveRoomPool(asg, cls, subj);
+      const pk = poolKey(pool);
+      if (overflowingKeys.has(pk)) {
+        if (!byAsg.has(c.assignmentId)) byAsg.set(c.assignmentId, []);
+        byAsg.get(c.assignmentId)!.push(sk);
+      } else {
+        markUsed(w1UsedBySlot, sk, c.roomName || cls.roomName);
+        markUsed(w2UsedBySlot, sk, c.roomName || cls.roomName);
+      }
+    }
+
+    for (const [asgId, sks] of byAsg.entries()) {
+      const asg = assignmentById.get(asgId);
+      if (!asg) continue;
+      const subj = subjectById.get(asg.subjectId);
+      const pool = resolveRoomPool(asg, cls, subj);
+      const pk = poolKey(pool);
+      const targetJp = getSpecialRoomTargetJp(asg, cls, subj);
+
+      const sorted = [...sks].sort((a, b) => (slotIndexMap.get(a)?.globalIdx || 0) - (slotIndexMap.get(b)?.globalIdx || 0));
+      let chosen: string[] = [];
+
+      if (targetJp >= 2 && sorted.length >= 2) {
+        // Prefer 2 consecutive lesson slots on the same day
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const infoA = slotIndexMap.get(sorted[i]);
+          const infoB = slotIndexMap.get(sorted[i + 1]);
+          if (infoA && infoB && infoA.dayIdx === infoB.dayIdx && infoB.orderIdx === infoA.orderIdx + 1) {
+            chosen = [sorted[i], sorted[i + 1]];
+            break;
+          }
+        }
+        if (chosen.length === 0) chosen = sorted.slice(0, 2);
+      } else {
+        chosen = sorted.slice(0, Math.max(1, Math.min(targetJp, sorted.length)));
+      }
+
+      // Mark NON-chosen (homeroom remainder) slots of this assignment as used by homeroom
+      const chosenSet = new Set(chosen);
+      for (const sk of sorted) {
+        if (!chosenSet.has(sk)) {
+          markUsed(w1UsedBySlot, sk, cls.roomName);
+          markUsed(w2UsedBySlot, sk, cls.roomName);
+        }
+      }
+
+      if (chosen.length > 0) {
+        const firstCell = cells[chosen[0]];
+        const pos = slotIndexMap.get(chosen[0]) || { dayIdx: 0, orderIdx: 0, globalIdx: 0 };
+        competingBlocks.push({
+          classId: cls.id,
+          cls,
+          assignmentId: asgId,
+          subjectId: firstCell.subjectId,
+          teacherId: firstCell.teacherId,
+          poolKey: pk,
+          pool,
+          slotKeys: chosen,
+          dayIdx: pos.dayIdx,
+          slotOrderIdx: pos.orderIdx,
+        });
+      }
+    }
+  }
+
+  // Stats trackers
   const statsByPool = new Map<string, RotationPoolSummary>();
   for (const pk of overflowingKeys) {
     const info = poolInfoMap.get(pk);
@@ -1575,150 +1896,118 @@ export function generateSmartSchedule(
   }
 
   const classOrder = new Map(classrooms.map((c, idx) => [c.id, idx]));
+  const w1SpecialCount = new Map<string, number>(); // `${classId}__${pk}`
+  const w2SpecialCount = new Map<string, number>();
+  const w1PoolRoomUsage = new Map<string, number>();
+  const w2PoolRoomUsage = new Map<string, number>();
 
-  orderedSlotKeys.forEach((sk, slotIdx) => {
-    const w1UsedRooms = new Set<string>();
-    const w2UsedRooms = new Set<string>();
-    const competingByPool = new Map<string, Array<{ classId: string; cell: ScheduleCell; cls: Classroom | undefined; pool: string[] }>>();
+  const findFreeRoomForBlock = (
+    pool: string[],
+    slotKeys: string[],
+    usedMap: Map<string, Set<string>>,
+    usageMap: Map<string, number>,
+    pk: string
+  ): string | null => {
+    const freeAll = pool
+      .filter((r) => {
+        const rLow = r.trim().toLowerCase();
+        return slotKeys.every((sk) => !usedMap.get(sk)?.has(rLow));
+      })
+      .sort((a, b) => (usageMap.get(`${pk}__${a.toLowerCase()}`) || 0) - (usageMap.get(`${pk}__${b.toLowerCase()}`) || 0));
+    return freeAll[0] || null;
+  };
 
-    // First copy non-overflowing cells identically to both weeks and lock their rooms
-    for (const cls of classrooms) {
-      const baseCell = baseResult.grid[cls.id]?.[sk];
-      if (!baseCell) continue;
-      const asg = assignmentById.get(baseCell.assignmentId);
-      const subj = subjectById.get(baseCell.subjectId);
-      const pool = resolveRoomPool(asg, cls, subj);
-      const pk = poolKey(pool);
-
-      if (overflowingKeys.has(pk)) {
-        if (!competingByPool.has(pk)) competingByPool.set(pk, []);
-        competingByPool.get(pk)!.push({ classId: cls.id, cell: baseCell, cls, pool });
-      } else {
-        const cleanCell: ScheduleCell = {
-          assignmentId: baseCell.assignmentId,
-          subjectId: baseCell.subjectId,
-          teacherId: baseCell.teacherId,
-          roomName: baseCell.roomName || cls.roomName,
-          locked: baseCell.locked,
-        };
-        gridWeek1[cls.id][sk] = { ...cleanCell };
-        gridWeek2[cls.id][sk] = { ...cleanCell };
-        w1UsedRooms.add(cleanCell.roomName.trim().toLowerCase());
-        w2UsedRooms.add(cleanCell.roomName.trim().toLowerCase());
-      }
-    }
-
-    // Allocate overflowing pools fairly in Minggu 1, then flip priority in Minggu 2
-    for (const [pk, items] of competingByPool.entries()) {
-      const pool = items[0].pool;
-      const poolDisplay = pool.join(', ');
-      const st = statsByPool.get(pk);
-      const w1Fallbacks = new Set<string>();
-
-      // --- Minggu 1 ---
-      const w1Sorted = [...items].sort((a, b) => {
-        const ca = w1SpecialCount.get(`${a.classId}__${pk}`) || 0;
-        const cb = w1SpecialCount.get(`${b.classId}__${pk}`) || 0;
-        if (ca !== cb) return ca - cb;
-        const ia = ((classOrder.get(a.classId) || 0) + slotIdx) % Math.max(1, classrooms.length);
-        const ib = ((classOrder.get(b.classId) || 0) + slotIdx) % Math.max(1, classrooms.length);
-        return ia - ib;
-      });
-
-      for (const item of w1Sorted) {
-        const availableRooms = pool
-          .filter((r) => !w1UsedRooms.has(r.trim().toLowerCase()))
-          .sort((ra, rb) => {
-            const ua = w1PoolRoomUsage.get(`${pk}__${ra.toLowerCase()}`) || 0;
-            const ub = w1PoolRoomUsage.get(`${pk}__${rb.toLowerCase()}`) || 0;
-            return ua - ub;
-          });
-
-        if (availableRooms.length > 0) {
-          const picked = availableRooms[0];
-          w1UsedRooms.add(picked.trim().toLowerCase());
-          w1PoolRoomUsage.set(`${pk}__${picked.toLowerCase()}`, (w1PoolRoomUsage.get(`${pk}__${picked.toLowerCase()}`) || 0) + 1);
-          w1SpecialCount.set(`${item.classId}__${pk}`, (w1SpecialCount.get(`${item.classId}__${pk}`) || 0) + 1);
-          gridWeek1[item.classId][sk] = {
-            assignmentId: item.cell.assignmentId,
-            subjectId: item.cell.subjectId,
-            teacherId: item.cell.teacherId,
-            roomName: picked,
-            locked: item.cell.locked,
-          };
-          if (st) st.week1SpecialJp += 1;
-        } else {
-          const fallbackRoom = item.cls?.roomName || pool[0];
-          w1Fallbacks.add(item.classId);
-          w1UsedRooms.add(fallbackRoom.trim().toLowerCase());
-          gridWeek1[item.classId][sk] = {
-            assignmentId: item.cell.assignmentId,
-            subjectId: item.cell.subjectId,
-            teacherId: item.cell.teacherId,
-            roomName: fallbackRoom,
-            locked: item.cell.locked,
-            isRotatedFallback: true,
-            rotatedFromPool: poolDisplay,
-          };
-          if (st) st.week1FallbackJp += 1;
-        }
-      }
-
-      // --- Minggu 2 (prioritize classes that fell back in Minggu 1!) ---
-      const w2Sorted = [...items].sort((a, b) => {
-        const fa = w1Fallbacks.has(a.classId) ? 0 : 1;
-        const fb = w1Fallbacks.has(b.classId) ? 0 : 1;
-        if (fa !== fb) return fa - fb;
-        const ca2 = w2SpecialCount.get(`${a.classId}__${pk}`) || 0;
-        const cb2 = w2SpecialCount.get(`${b.classId}__${pk}`) || 0;
-        if (ca2 !== cb2) return ca2 - cb2;
-        const ca1 = w1SpecialCount.get(`${a.classId}__${pk}`) || 0;
-        const cb1 = w1SpecialCount.get(`${b.classId}__${pk}`) || 0;
-        if (ca1 !== cb1) return ca1 - cb1;
-        const ia = ((classOrder.get(a.classId) || 0) + slotIdx + 1) % Math.max(1, classrooms.length);
-        const ib = ((classOrder.get(b.classId) || 0) + slotIdx + 1) % Math.max(1, classrooms.length);
-        return ia - ib;
-      });
-
-      for (const item of w2Sorted) {
-        const availableRooms = pool
-          .filter((r) => !w2UsedRooms.has(r.trim().toLowerCase()))
-          .sort((ra, rb) => {
-            const ua = w2PoolRoomUsage.get(`${pk}__${ra.toLowerCase()}`) || 0;
-            const ub = w2PoolRoomUsage.get(`${pk}__${rb.toLowerCase()}`) || 0;
-            return ua - ub;
-          });
-
-        if (availableRooms.length > 0) {
-          const picked = availableRooms[0];
-          w2UsedRooms.add(picked.trim().toLowerCase());
-          w2PoolRoomUsage.set(`${pk}__${picked.toLowerCase()}`, (w2PoolRoomUsage.get(`${pk}__${picked.toLowerCase()}`) || 0) + 1);
-          w2SpecialCount.set(`${item.classId}__${pk}`, (w2SpecialCount.get(`${item.classId}__${pk}`) || 0) + 1);
-          gridWeek2[item.classId][sk] = {
-            assignmentId: item.cell.assignmentId,
-            subjectId: item.cell.subjectId,
-            teacherId: item.cell.teacherId,
-            roomName: picked,
-            locked: item.cell.locked,
-          };
-          if (st) st.week2SpecialJp += 1;
-        } else {
-          const fallbackRoom = item.cls?.roomName || pool[0];
-          w2UsedRooms.add(fallbackRoom.trim().toLowerCase());
-          gridWeek2[item.classId][sk] = {
-            assignmentId: item.cell.assignmentId,
-            subjectId: item.cell.subjectId,
-            teacherId: item.cell.teacherId,
-            roomName: fallbackRoom,
-            locked: item.cell.locked,
-            isRotatedFallback: true,
-            rotatedFromPool: poolDisplay,
-          };
-          if (st) st.week2FallbackJp += 1;
-        }
-      }
-    }
+  // --- Allocate Minggu 1 (whole 2-JP blocks kept together in the same special room!) ---
+  const w1Order = [...competingBlocks].sort((a, b) => {
+    if (a.slotKeys.length !== b.slotKeys.length) return b.slotKeys.length - a.slotKeys.length;
+    const ca = classOrder.get(a.classId) || 0;
+    const cb = classOrder.get(b.classId) || 0;
+    if (ca !== cb) return ca - cb;
+    return a.dayIdx - b.dayIdx || a.slotOrderIdx - b.slotOrderIdx;
   });
+
+  const w1FallbackBlocks = new Set<string>(); // `${classId}__${assignmentId}`
+  for (const blk of w1Order) {
+    const st = statsByPool.get(blk.poolKey);
+    const poolDisplay = blk.pool.join(', ');
+    const picked = findFreeRoomForBlock(blk.pool, blk.slotKeys, w1UsedBySlot, w1PoolRoomUsage, blk.poolKey);
+    if (picked) {
+      w1PoolRoomUsage.set(`${blk.poolKey}__${picked.toLowerCase()}`, (w1PoolRoomUsage.get(`${blk.poolKey}__${picked.toLowerCase()}`) || 0) + blk.slotKeys.length);
+      w1SpecialCount.set(`${blk.classId}__${blk.poolKey}`, (w1SpecialCount.get(`${blk.classId}__${blk.poolKey}`) || 0) + blk.slotKeys.length);
+      for (const sk of blk.slotKeys) {
+        markUsed(w1UsedBySlot, sk, picked);
+        gridWeek1[blk.classId][sk] = {
+          ...gridWeek1[blk.classId][sk],
+          roomName: picked,
+          isRotatedFallback: false,
+          rotatedFromPool: undefined,
+        };
+      }
+      if (st) st.week1SpecialJp += blk.slotKeys.length;
+    } else {
+      w1FallbackBlocks.add(`${blk.classId}__${blk.assignmentId}`);
+      const fallbackRoom = blk.cls?.roomName || blk.pool[0];
+      for (const sk of blk.slotKeys) {
+        markUsed(w1UsedBySlot, sk, fallbackRoom);
+        gridWeek1[blk.classId][sk] = {
+          ...gridWeek1[blk.classId][sk],
+          roomName: fallbackRoom,
+          isRotatedFallback: true,
+          rotatedFromPool: poolDisplay,
+        };
+      }
+      if (st) st.week1FallbackJp += blk.slotKeys.length;
+    }
+  }
+
+  // --- Allocate Minggu 2 (prioritize blocks that fell back to homeroom in Minggu 1!) ---
+  const w2Order = [...competingBlocks].sort((a, b) => {
+    const fa = w1FallbackBlocks.has(`${a.classId}__${a.assignmentId}`) ? 0 : 1;
+    const fb = w1FallbackBlocks.has(`${b.classId}__${b.assignmentId}`) ? 0 : 1;
+    if (fa !== fb) return fa - fb;
+    if (a.slotKeys.length !== b.slotKeys.length) return b.slotKeys.length - a.slotKeys.length;
+    const ca2 = w2SpecialCount.get(`${a.classId}__${a.poolKey}`) || 0;
+    const cb2 = w2SpecialCount.get(`${b.classId}__${b.poolKey}`) || 0;
+    if (ca2 !== cb2) return ca2 - cb2;
+    const ca1 = w1SpecialCount.get(`${a.classId}__${a.poolKey}`) || 0;
+    const cb1 = w1SpecialCount.get(`${b.classId}__${b.poolKey}`) || 0;
+    if (ca1 !== cb1) return ca1 - cb1;
+    return (classOrder.get(a.classId) || 0) - (classOrder.get(b.classId) || 0);
+  });
+
+  // Reset unused homeroom marks wasn't added for chosen blocks yet — so safe to allocate directly
+  for (const blk of w2Order) {
+    const st = statsByPool.get(blk.poolKey);
+    const poolDisplay = blk.pool.join(', ');
+    const picked = findFreeRoomForBlock(blk.pool, blk.slotKeys, w2UsedBySlot, w2PoolRoomUsage, blk.poolKey);
+    if (picked) {
+      w2PoolRoomUsage.set(`${blk.poolKey}__${picked.toLowerCase()}`, (w2PoolRoomUsage.get(`${blk.poolKey}__${picked.toLowerCase()}`) || 0) + blk.slotKeys.length);
+      w2SpecialCount.set(`${blk.classId}__${blk.poolKey}`, (w2SpecialCount.get(`${blk.classId}__${blk.poolKey}`) || 0) + blk.slotKeys.length);
+      for (const sk of blk.slotKeys) {
+        markUsed(w2UsedBySlot, sk, picked);
+        gridWeek2[blk.classId][sk] = {
+          ...gridWeek2[blk.classId][sk],
+          roomName: picked,
+          isRotatedFallback: false,
+          rotatedFromPool: undefined,
+        };
+      }
+      if (st) st.week2SpecialJp += blk.slotKeys.length;
+    } else {
+      const fallbackRoom = blk.cls?.roomName || blk.pool[0];
+      for (const sk of blk.slotKeys) {
+        unmarkUsed(w2UsedBySlot, sk, fallbackRoom); // ensure idempotency
+        markUsed(w2UsedBySlot, sk, fallbackRoom);
+        gridWeek2[blk.classId][sk] = {
+          ...gridWeek2[blk.classId][sk],
+          roomName: fallbackRoom,
+          isRotatedFallback: true,
+          rotatedFromPool: poolDisplay,
+        };
+      }
+      if (st) st.week2FallbackJp += blk.slotKeys.length;
+    }
+  }
 
   const conflictsW1 = detectConflicts(school, teachers, subjects, classrooms, assignments, gridWeek1);
   const conflictsW2 = detectConflicts(school, teachers, subjects, classrooms, assignments, gridWeek2);
