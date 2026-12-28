@@ -93,6 +93,10 @@ export interface ScheduleCell {
   teacherId: string;
   roomName: string;
   locked?: boolean;
+  /** True when rotated to the class's regular homeroom in an alternating 2-week schedule */
+  isRotatedFallback?: boolean;
+  /** Original special room/pool this cell alternates with across Minggu 1 & Minggu 2 */
+  rotatedFromPool?: string;
 }
 
 /**
@@ -153,13 +157,29 @@ export interface UnplacedBlock {
   reason: string;
 }
 
+export interface RotationPoolSummary {
+  poolDisplay: string;
+  roomCount: number;
+  demandJp: number;
+  singleWeekCapacity: number;
+  week1SpecialJp: number;
+  week1FallbackJp: number;
+  week2SpecialJp: number;
+  week2FallbackJp: number;
+}
+
 export interface GenerationResult {
   grid: ScheduleGrid;
+  gridWeek2?: ScheduleGrid;
+  isTwoWeekMode?: boolean;
+  rotationReason?: string;
+  rotatedPools?: RotationPoolSummary[];
   placedJp: number;
   totalRequiredJp: number;
   unplaced: UnplacedBlock[];
   feasibilityIssues: FeasibilityIssue[];
   conflicts: ScheduleConflict[];
+  conflictsWeek2?: ScheduleConflict[];
   success: boolean;
   attemptsUsed: number;
 }
@@ -171,6 +191,7 @@ export interface SchoolDataState {
   classrooms: Classroom[];
   assignments: Assignment[];
   schedule: ScheduleGrid;
+  scheduleWeek2?: ScheduleGrid;
 }
 
 export type AppSection =

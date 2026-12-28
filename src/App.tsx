@@ -29,6 +29,7 @@ import {
   saveAssignmentDoc,
   saveClassroomDoc,
   saveEntireStateToFirestore,
+  saveImportedTeachersAndSubjects,
   saveLocalState,
   saveSchoolConfig,
   saveSingleClassSchedule,
@@ -36,7 +37,7 @@ import {
   saveTeacherDoc,
 } from './lib/dataService';
 import { createEmptySchoolState, createSampleSmpData } from './lib/sampleData';
-import { detectConflicts, generateSchedule } from './lib/scheduler';
+import { detectConflicts, generateSchedule, generateSmartSchedule, hasScheduleWeek2 } from './lib/scheduler';
 import { exportScheduleToExcel, exportScheduleToPdf } from './lib/exports';
 import {
   AppSection,
@@ -128,15 +129,25 @@ export default function App() {
   }, [data, localMode, user]);
 
   const conflictCount = useMemo(() => {
-    const conflicts = detectConflicts(
+    const c1 = detectConflicts(
       data.school,
       data.teachers,
       data.subjects,
       data.classrooms,
       data.assignments,
       data.schedule
-    );
-    return conflicts.filter((c) => c.severity === 'error').length;
+    ).filter((c) => c.severity === 'error').length;
+    const c2 = hasScheduleWeek2(data.scheduleWeek2)
+      ? detectConflicts(
+          data.school,
+          data.teachers,
+          data.subjects,
+          data.classrooms,
+          data.assignments,
+          data.scheduleWeek2!
+        ).filter((c) => c.severity === 'error').length
+      : 0;
+    return c1 + c2;
   }, [data]);
 
   const handleGoogleLogin = async () => {
@@ -229,11 +240,26 @@ export default function App() {
         }
         nextSchedule[cid] = cleaned;
       }
+      let nextScheduleW2 = prev.scheduleWeek2;
+      if (hasScheduleWeek2(prev.scheduleWeek2)) {
+        const cleanedW2: ScheduleGrid = {};
+        for (const cid of Object.keys(prev.scheduleWeek2!)) {
+          const cleaned: Record<string, ScheduleCell> = {};
+          for (const sk of Object.keys(prev.scheduleWeek2![cid])) {
+            if (prev.scheduleWeek2![cid][sk].teacherId !== teacherId) {
+              cleaned[sk] = prev.scheduleWeek2![cid][sk];
+            }
+          }
+          cleanedW2[cid] = cleaned;
+        }
+        nextScheduleW2 = hasScheduleWeek2(cleanedW2) ? cleanedW2 : undefined;
+      }
       return {
         ...prev,
         teachers: prev.teachers.filter((t) => t.id !== teacherId),
         assignments: nextAssignments,
         schedule: nextSchedule,
+        scheduleWeek2: nextScheduleW2,
       };
     });
     if (user) {
@@ -274,6 +300,20 @@ export default function App() {
         }
         nextSchedule[cid] = cleaned;
       }
+      let nextScheduleW2 = prev.scheduleWeek2;
+      if (hasScheduleWeek2(prev.scheduleWeek2)) {
+        const cleanedW2: ScheduleGrid = {};
+        for (const cid of Object.keys(prev.scheduleWeek2!)) {
+          const cleaned: Record<string, ScheduleCell> = {};
+          for (const sk of Object.keys(prev.scheduleWeek2![cid])) {
+            if (!removedAsgIds.has(prev.scheduleWeek2![cid][sk].assignmentId)) {
+              cleaned[sk] = prev.scheduleWeek2![cid][sk];
+            }
+          }
+          cleanedW2[cid] = cleaned;
+        }
+        nextScheduleW2 = hasScheduleWeek2(cleanedW2) ? cleanedW2 : undefined;
+      }
       return {
         ...prev,
         subjects: prev.subjects.filter((s) => s.id !== subjectId),
@@ -283,6 +323,7 @@ export default function App() {
         })),
         assignments: prev.assignments.filter((a) => a.subjectId !== subjectId),
         schedule: nextSchedule,
+        scheduleWeek2: nextScheduleW2,
       };
     });
     if (user) {
@@ -314,7 +355,7 @@ export default function App() {
       presetSubjectIds.has(a.subjectId) && a.roomOverride ? { ...a, roomOverride: '' } : a
     );
 
-    const regen = generateSchedule(
+    const regen = generateSmartSchedule(
       data.school,
       data.teachers,
       nextSubjects,
@@ -326,6 +367,7 @@ export default function App() {
       subjects: nextSubjects,
       assignments: nextAssignments,
       schedule: regen.grid,
+      scheduleWeek2: regen.gridWeek2,
     };
     setData(nextState);
     setLastResult(regen);
@@ -335,9 +377,35 @@ export default function App() {
     }
     showToast(
       regen.success
-        ? `Aturan Lab & PID diterapkan (${updatedCount} mapel) & ${regen.placedJp} JP disusun bebas bentrok.`
+        ? regen.isTwoWeekMode
+          ? `Aturan Lab & PID diterapkan (${updatedCount} mapel) dalam mode 2 Minggu Bergantian.`
+          : `Aturan Lab & PID diterapkan (${updatedCount} mapel) & ${regen.placedJp} JP disusun bebas bentrok.`
         : `Aturan Lab & PID diterapkan (${updatedCount} mapel). Cek peringatan kendala pada menu Susun Jadwal.`,
       regen.success ? 'ok' : 'warn'
+    );
+  };
+
+  const handleImportTeachersAndSubjects = async (
+    newSubjects: Subject[],
+    teachersToCreate: Teacher[],
+    teachersToUpdate: Teacher[]
+  ) => {
+    const updateById = new Map(teachersToUpdate.map((t) => [t.id, t]));
+    setData((prev) => ({
+      ...prev,
+      subjects: [...prev.subjects, ...newSubjects],
+      teachers: [
+        ...prev.teachers.map((t) => updateById.get(t.id) || t),
+        ...teachersToCreate,
+      ],
+    }));
+    if (user) {
+      await runCloudTask(() =>
+        saveImportedTeachersAndSubjects(user.uid, newSubjects, [...teachersToCreate, ...teachersToUpdate])
+      );
+    }
+    showToast(
+      `Impor selesai: ${teachersToCreate.length} guru baru, ${teachersToUpdate.length} diperbarui, ${newSubjects.length} mapel baru.`
     );
   };
 
@@ -361,11 +429,18 @@ export default function App() {
     setData((prev) => {
       const nextSchedule = { ...prev.schedule };
       delete nextSchedule[classId];
+      let nextScheduleW2 = prev.scheduleWeek2;
+      if (hasScheduleWeek2(prev.scheduleWeek2)) {
+        const copyW2 = { ...prev.scheduleWeek2! };
+        delete copyW2[classId];
+        nextScheduleW2 = hasScheduleWeek2(copyW2) ? copyW2 : undefined;
+      }
       return {
         ...prev,
         classrooms: prev.classrooms.filter((c) => c.id !== classId),
         assignments: prev.assignments.filter((a) => a.classId !== classId),
         schedule: nextSchedule,
+        scheduleWeek2: nextScheduleW2,
       };
     });
     if (user) {
@@ -401,10 +476,25 @@ export default function App() {
         }
         nextSchedule[cid] = cleaned;
       }
+      let nextScheduleW2 = prev.scheduleWeek2;
+      if (hasScheduleWeek2(prev.scheduleWeek2)) {
+        const cleanedW2: ScheduleGrid = {};
+        for (const cid of Object.keys(prev.scheduleWeek2!)) {
+          const cleaned: Record<string, ScheduleCell> = {};
+          for (const sk of Object.keys(prev.scheduleWeek2![cid])) {
+            if (prev.scheduleWeek2![cid][sk].assignmentId !== assignmentId) {
+              cleaned[sk] = prev.scheduleWeek2![cid][sk];
+            }
+          }
+          cleanedW2[cid] = cleaned;
+        }
+        nextScheduleW2 = hasScheduleWeek2(cleanedW2) ? cleanedW2 : undefined;
+      }
       return {
         ...prev,
         assignments: prev.assignments.filter((a) => a.id !== assignmentId),
         schedule: nextSchedule,
+        scheduleWeek2: nextScheduleW2,
       };
     });
     if (user) {
@@ -437,22 +527,34 @@ export default function App() {
     );
   };
 
-  const handleRunGenerate = async (preserveLocked = true) => {
-    const result = generateSchedule(
+  const handleRunGenerate = async (preserveLocked = true, forceTwoWeek = false) => {
+    const result = generateSmartSchedule(
       data.school,
       data.teachers,
       data.subjects,
       data.classrooms,
       data.assignments,
-      preserveLocked ? data.schedule : undefined
+      preserveLocked ? data.schedule : undefined,
+      forceTwoWeek
     );
-    setData((prev) => ({ ...prev, schedule: result.grid }));
+    setData((prev) => ({
+      ...prev,
+      schedule: result.grid,
+      scheduleWeek2: result.isTwoWeekMode ? result.gridWeek2 : undefined,
+    }));
     setLastResult(result);
     if (user) {
-      await runCloudTask(() => saveAllClassSchedules(user.uid, data.classrooms, result.grid));
+      await runCloudTask(() =>
+        saveAllClassSchedules(user.uid, data.classrooms, result.grid, result.isTwoWeekMode ? result.gridWeek2 : undefined)
+      );
     }
     if (result.success) {
-      showToast(`Selesai! ${result.placedJp} JP berhasil disusun bebas bentrok.`, 'ok');
+      showToast(
+        result.isTwoWeekMode
+          ? `Selesai! Jadwal 2 Minggu Bergantian (Minggu 1 & Minggu 2) tersusun bebas bentrok.`
+          : `Selesai! ${result.placedJp} JP berhasil disusun bebas bentrok.`,
+        'ok'
+      );
     } else {
       const rem = result.unplaced.reduce((acc, u) => acc + u.remainingJp, 0);
       showToast(`Selesai dengan catatan: ${rem} JP belum dapat ditempatkan tanpa bentrok.`, 'warn');
@@ -462,7 +564,7 @@ export default function App() {
   const handleClearSchedule = async () => {
     const empty: ScheduleGrid = {};
     for (const c of data.classrooms) empty[c.id] = {};
-    setData((prev) => ({ ...prev, schedule: empty }));
+    setData((prev) => ({ ...prev, schedule: empty, scheduleWeek2: undefined }));
     setLastResult(null);
     if (user) {
       await runCloudTask(() => saveAllClassSchedules(user.uid, data.classrooms, empty));
@@ -470,16 +572,30 @@ export default function App() {
     showToast('Jadwal telah dikosongkan.', 'warn');
   };
 
-  const handleUpdateCell = async (classId: string, slotKey: string, cell: ScheduleCell | null) => {
-    let nextClassEntries: Record<string, ScheduleCell> = {};
+  const handleUpdateCell = async (classId: string, slotKey: string, cell: ScheduleCell | null, week: 1 | 2 = 1) => {
+    const targetGrid = week === 2 ? data.scheduleWeek2 || {} : data.schedule;
+    const cur = { ...(targetGrid[classId] || {}) };
+    if (cell) cur[slotKey] = cell;
+    else delete cur[slotKey];
+
+    const nextW1 = week === 2 ? data.schedule[classId] || {} : cur;
+    const nextW2 =
+      week === 2
+        ? cur
+        : hasScheduleWeek2(data.scheduleWeek2)
+        ? data.scheduleWeek2?.[classId]
+        : undefined;
+
     setData((prev) => {
-      const cur = { ...(prev.schedule[classId] || {}) };
-      if (cell) {
-        cur[slotKey] = cell;
-      } else {
-        delete cur[slotKey];
+      if (week === 2) {
+        return {
+          ...prev,
+          scheduleWeek2: {
+            ...(prev.scheduleWeek2 || {}),
+            [classId]: cur,
+          },
+        };
       }
-      nextClassEntries = cur;
       return {
         ...prev,
         schedule: {
@@ -489,21 +605,38 @@ export default function App() {
       };
     });
     if (user) {
-      await runCloudTask(() => saveSingleClassSchedule(user.uid, classId, nextClassEntries));
+      await runCloudTask(() => saveSingleClassSchedule(user.uid, classId, nextW1, nextW2));
     }
   };
 
-  const handleSwapCells = async (classId: string, slotKeyA: string, slotKeyB: string) => {
-    let nextClassEntries: Record<string, ScheduleCell> = {};
+  const handleSwapCells = async (classId: string, slotKeyA: string, slotKeyB: string, week: 1 | 2 = 1) => {
+    const targetGrid = week === 2 ? data.scheduleWeek2 || {} : data.schedule;
+    const cur = { ...(targetGrid[classId] || {}) };
+    const cellA = cur[slotKeyA];
+    const cellB = cur[slotKeyB];
+    if (cellA) cur[slotKeyB] = cellA;
+    else delete cur[slotKeyB];
+    if (cellB) cur[slotKeyA] = cellB;
+    else delete cur[slotKeyA];
+
+    const nextW1 = week === 2 ? data.schedule[classId] || {} : cur;
+    const nextW2 =
+      week === 2
+        ? cur
+        : hasScheduleWeek2(data.scheduleWeek2)
+        ? data.scheduleWeek2?.[classId]
+        : undefined;
+
     setData((prev) => {
-      const cur = { ...(prev.schedule[classId] || {}) };
-      const cellA = cur[slotKeyA];
-      const cellB = cur[slotKeyB];
-      if (cellA) cur[slotKeyB] = cellA;
-      else delete cur[slotKeyB];
-      if (cellB) cur[slotKeyA] = cellB;
-      else delete cur[slotKeyA];
-      nextClassEntries = cur;
+      if (week === 2) {
+        return {
+          ...prev,
+          scheduleWeek2: {
+            ...(prev.scheduleWeek2 || {}),
+            [classId]: cur,
+          },
+        };
+      }
       return {
         ...prev,
         schedule: {
@@ -513,9 +646,9 @@ export default function App() {
       };
     });
     if (user) {
-      await runCloudTask(() => saveSingleClassSchedule(user.uid, classId, nextClassEntries));
+      await runCloudTask(() => saveSingleClassSchedule(user.uid, classId, nextW1, nextW2));
     }
-    showToast('Posisi jam pelajaran berhasil ditukar.');
+    showToast(`Posisi jam pelajaran (Minggu ${week}) berhasil ditukar.`);
   };
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeSection) || NAV_ITEMS[0];
@@ -853,6 +986,7 @@ export default function App() {
                   onSaveSubject={handleSaveSubject}
                   onDeleteSubject={handleDeleteSubject}
                   onApplyPresetRooms={handleApplyPresetRooms}
+                  onImportTeachersAndSubjects={handleImportTeachersAndSubjects}
                 />
               )}
 
@@ -879,6 +1013,7 @@ export default function App() {
                   classrooms={data.classrooms}
                   assignments={data.assignments}
                   schedule={data.schedule}
+                  scheduleWeek2={data.scheduleWeek2}
                   lastResult={lastResult}
                   onRunGenerate={handleRunGenerate}
                   onClearSchedule={handleClearSchedule}
@@ -895,6 +1030,7 @@ export default function App() {
                   classrooms={data.classrooms}
                   assignments={data.assignments}
                   schedule={data.schedule}
+                  scheduleWeek2={data.scheduleWeek2}
                 />
               )}
             </>

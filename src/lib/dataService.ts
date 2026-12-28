@@ -176,9 +176,16 @@ export async function loadSchoolFromFirestore(uid: string): Promise<SchoolDataSt
     });
 
     const schedule: ScheduleGrid = {};
+    const scheduleWeek2: ScheduleGrid = {};
+    let hasWeek2 = false;
     schedSnap.docs.forEach((d) => {
       const x = d.data();
       schedule[d.id] = (x.entries || {}) as Record<string, ScheduleCell>;
+      if (x.entriesWeek2 && typeof x.entriesWeek2 === 'object') {
+        const w2 = x.entriesWeek2 as Record<string, ScheduleCell>;
+        scheduleWeek2[d.id] = w2;
+        if (Object.keys(w2).length > 0) hasWeek2 = true;
+      }
     });
 
     return {
@@ -188,6 +195,7 @@ export async function loadSchoolFromFirestore(uid: string): Promise<SchoolDataSt
       classrooms,
       assignments,
       schedule,
+      ...(hasWeek2 ? { scheduleWeek2 } : {}),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, schoolPath);
@@ -387,7 +395,8 @@ export async function deleteAssignmentDoc(uid: string, assignmentId: string): Pr
 export async function saveSingleClassSchedule(
   uid: string,
   classId: string,
-  entries: Record<string, ScheduleCell>
+  entries: Record<string, ScheduleCell>,
+  entriesWeek2?: Record<string, ScheduleCell>
 ): Promise<void> {
   const schoolId = getUserSchoolId(uid);
   const id = sanitizeId(classId);
@@ -398,6 +407,7 @@ export async function saveSingleClassSchedule(
       schoolId,
       classId: id,
       entries,
+      ...(entriesWeek2 && Object.keys(entriesWeek2).length > 0 ? { entriesWeek2 } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -408,7 +418,8 @@ export async function saveSingleClassSchedule(
 export async function saveAllClassSchedules(
   uid: string,
   classrooms: Classroom[],
-  schedule: ScheduleGrid
+  schedule: ScheduleGrid,
+  scheduleWeek2?: ScheduleGrid
 ): Promise<void> {
   const schoolId = getUserSchoolId(uid);
   const path = `schools/${schoolId}/classSchedules`;
@@ -416,17 +427,68 @@ export async function saveAllClassSchedules(
     const batch = writeBatch(db);
     for (const cls of classrooms) {
       const id = sanitizeId(cls.id);
+      const w2 = scheduleWeek2?.[cls.id];
       batch.set(doc(db, 'schools', schoolId, 'classSchedules', id), {
         ownerId: uid,
         schoolId,
         classId: id,
         entries: schedule[cls.id] || {},
+        ...(w2 && Object.keys(w2).length > 0 ? { entriesWeek2: w2 } : {}),
         updatedAt: serverTimestamp(),
       });
     }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveImportedTeachersAndSubjects(
+  uid: string,
+  newSubjects: Subject[],
+  teachersToUpsert: Teacher[]
+): Promise<void> {
+  const schoolId = getUserSchoolId(uid);
+  const schoolPath = `schools/${schoolId}`;
+  try {
+    const batch = writeBatch(db);
+    for (const s of newSubjects) {
+      const id = sanitizeId(s.id);
+      batch.set(doc(db, schoolPath, 'subjects', id), {
+        ownerId: uid,
+        schoolId,
+        code: s.code.slice(0, 16),
+        name: s.name.slice(0, 120),
+        defaultJp: Math.max(1, Math.min(20, Math.round(s.defaultJp || 2))),
+        colorKey: s.colorKey.slice(0, 24),
+        requiresSpecialRoom: Boolean(s.requiresSpecialRoom),
+        defaultRoomName: (s.defaultRoomName || '').slice(0, 64),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (const t of teachersToUpsert) {
+      const id = sanitizeId(t.id);
+      const ref = doc(db, schoolPath, 'teachers', id);
+      const snap = await getDoc(ref);
+      const payload = {
+        ownerId: uid,
+        schoolId,
+        code: t.code.slice(0, 16),
+        name: t.name.slice(0, 120),
+        nip: (t.nip || '').slice(0, 40),
+        subjectIds: t.subjectIds.slice(0, 15),
+        maxJpPerWeek: Math.max(1, Math.min(60, Math.round(t.maxJpPerWeek || 24))),
+        unavailableSlots: t.unavailableSlots.slice(0, 120),
+        notes: (t.notes || '').slice(0, 240),
+        createdAt: snap.exists() ? snap.data().createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(ref, payload);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, schoolPath);
   }
 }
 
@@ -500,11 +562,13 @@ export async function saveEntireStateToFirestore(uid: string, state: SchoolDataS
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      const w2 = state.scheduleWeek2?.[c.id];
       batch.set(doc(db, schoolPath, 'classSchedules', id), {
         ownerId: uid,
         schoolId,
         classId: id,
         entries: state.schedule[c.id] || {},
+        ...(w2 && Object.keys(w2).length > 0 ? { entriesWeek2: w2 } : {}),
         updatedAt: serverTimestamp(),
       });
     }

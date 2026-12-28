@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Lock,
   Play,
+  Repeat2,
   ShieldAlert,
   Trash2,
   Unlock,
@@ -32,6 +33,7 @@ import {
   getLessonSlotsForDay,
   getTeacherMaxJp,
   hasDifferentDayStructures,
+  hasScheduleWeek2,
   resolveRoomPool,
 } from '../lib/scheduler';
 
@@ -42,11 +44,12 @@ interface Props {
   classrooms: Classroom[];
   assignments: Assignment[];
   schedule: ScheduleGrid;
+  scheduleWeek2?: ScheduleGrid;
   lastResult: GenerationResult | null;
-  onRunGenerate: (preserveLocked: boolean) => Promise<void> | void;
+  onRunGenerate: (preserveLocked: boolean, forceTwoWeek?: boolean) => Promise<void> | void;
   onClearSchedule: () => Promise<void> | void;
-  onUpdateCell: (classId: string, slotKey: string, cell: ScheduleCell | null) => Promise<void> | void;
-  onSwapCells: (classId: string, slotKeyA: string, slotKeyB: string) => Promise<void> | void;
+  onUpdateCell: (classId: string, slotKey: string, cell: ScheduleCell | null, week?: 1 | 2) => Promise<void> | void;
+  onSwapCells: (classId: string, slotKeyA: string, slotKeyB: string, week?: 1 | 2) => Promise<void> | void;
 }
 
 export const ScheduleBuilderView: React.FC<Props> = ({
@@ -56,12 +59,14 @@ export const ScheduleBuilderView: React.FC<Props> = ({
   classrooms,
   assignments,
   schedule,
+  scheduleWeek2,
   lastResult,
   onRunGenerate,
   onClearSchedule,
   onUpdateCell,
   onSwapCells,
 }) => {
+  const [activeWeek, setActiveWeek] = useState<1 | 2>(1);
   const [selectedClassId, setSelectedClassId] = useState<string>(classrooms[0]?.id || '');
   const [preserveLocked, setPreserveLocked] = useState(true);
   const [generating, setGenerating] = useState(false);
@@ -87,13 +92,17 @@ export const ScheduleBuilderView: React.FC<Props> = ({
   const alignedRows = useMemo(() => getDayAlignedRows(school), [school]);
   const diffDays = useMemo(() => hasDifferentDayStructures(school), [school]);
 
+  const isTwoWeekActive = useMemo(() => hasScheduleWeek2(scheduleWeek2), [scheduleWeek2]);
+  const effectiveWeek: 1 | 2 = isTwoWeekActive ? activeWeek : 1;
+  const activeSchedule = effectiveWeek === 2 && scheduleWeek2 ? scheduleWeek2 : schedule;
+
   const feasibility = useMemo(
     () => analyzeFeasibility(school, teachers, subjects, classrooms, assignments),
     [school, teachers, subjects, classrooms, assignments]
   );
   const conflicts = useMemo(
-    () => detectConflicts(school, teachers, subjects, classrooms, assignments, schedule),
-    [school, teachers, subjects, classrooms, assignments, schedule]
+    () => detectConflicts(school, teachers, subjects, classrooms, assignments, activeSchedule),
+    [school, teachers, subjects, classrooms, assignments, activeSchedule]
   );
 
   const hardConflicts = conflicts.filter((c) => c.severity === 'error');
@@ -116,9 +125,9 @@ export const ScheduleBuilderView: React.FC<Props> = ({
   const totalRequiredJp = useMemo(() => assignments.reduce((acc, a) => acc + a.jpPerWeek, 0), [assignments]);
   const totalScheduledJp = useMemo(() => {
     let sum = 0;
-    for (const cid of Object.keys(schedule)) sum += Object.keys(schedule[cid] || {}).length;
+    for (const cid of Object.keys(activeSchedule)) sum += Object.keys(activeSchedule[cid] || {}).length;
     return sum;
-  }, [schedule]);
+  }, [activeSchedule]);
 
   const classAssignments = useMemo(
     () => assignments.filter((a) => a.classId === activeClassId),
@@ -127,21 +136,21 @@ export const ScheduleBuilderView: React.FC<Props> = ({
 
   const scheduledByAssignment = useMemo(() => {
     const map = new Map<string, number>();
-    for (const cid of Object.keys(schedule)) {
-      const slots = schedule[cid] || {};
+    for (const cid of Object.keys(activeSchedule)) {
+      const slots = activeSchedule[cid] || {};
       for (const sk of Object.keys(slots)) {
         const aid = slots[sk]?.assignmentId;
         if (aid) map.set(aid, (map.get(aid) || 0) + 1);
       }
     }
     return map;
-  }, [schedule]);
+  }, [activeSchedule]);
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (forceTwoWeek = false) => {
     setGenerating(true);
     setSwapSourceKey(null);
     try {
-      await onRunGenerate(preserveLocked);
+      await onRunGenerate(preserveLocked, forceTwoWeek);
     } finally {
       setGenerating(false);
     }
@@ -153,7 +162,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
 
     if (swapSourceKey) {
       if (swapSourceKey !== slotKey) {
-        await onSwapCells(activeClassId, swapSourceKey, slotKey);
+        await onSwapCells(activeClassId, swapSourceKey, slotKey, effectiveWeek);
       }
       setSwapSourceKey(null);
       return;
@@ -162,7 +171,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
     setEditorTarget({ classId: activeClassId, day, slot, slotKey });
   };
 
-  const activeCell = editorTarget ? schedule[editorTarget.classId]?.[editorTarget.slotKey] : undefined;
+  const activeCell = editorTarget ? activeSchedule[editorTarget.classId]?.[editorTarget.slotKey] : undefined;
 
   return (
     <div className="space-y-5">
@@ -229,7 +238,17 @@ export const ScheduleBuilderView: React.FC<Props> = ({
 
           <button
             type="button"
-            onClick={handleGenerate}
+            onClick={() => handleGenerate(true)}
+            disabled={generating || assignments.length === 0 || classrooms.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-sky-300 bg-sky-50 hover:bg-sky-100 disabled:opacity-50 text-sky-900 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Repeat2 className="w-4 h-4" />
+            Susun 2 Minggu
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleGenerate(false)}
             disabled={generating || assignments.length === 0 || classrooms.length === 0}
             className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
@@ -238,6 +257,45 @@ export const ScheduleBuilderView: React.FC<Props> = ({
           </button>
         </div>
       </div>
+
+      {/* 2-Week Alternating Mode Banner */}
+      {isTwoWeekActive && (
+        <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-bold text-sky-950">
+              <Repeat2 className="w-4 h-4 text-sky-700" />
+              Mode 2 Minggu Bergantian Aktif (Minggu 1 & Minggu 2)
+            </div>
+            <p className="text-xs text-sky-900">
+              {lastResult?.rotationReason ||
+                'Ruang khusus (PID-MTK, PID 1–3, Lab IPA) dijadwalkan bergantian secara adil antara Minggu 1 dan Minggu 2 bersama ruang kelas reguler agar bebas bentrok.'}
+            </p>
+            {lastResult?.rotatedPools && lastResult.rotatedPools.length > 0 && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-sky-800 pt-0.5">
+                {lastResult.rotatedPools.map((rp) => (
+                  <span key={rp.poolDisplay}>
+                    <strong>{rp.poolDisplay}:</strong> M1 {rp.week1SpecialJp} khusus/{rp.week1FallbackJp} reguler · M2 {rp.week2SpecialJp} khusus/{rp.week2FallbackJp} reguler
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="inline-flex items-center gap-1 p-1 bg-white border border-sky-200 rounded-lg shrink-0 self-start md:self-center">
+            {([1, 2] as const).map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => { setActiveWeek(w); setSwapSourceKey(null); }}
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  effectiveWeek === w ? 'bg-sky-700 text-white' : 'text-sky-800 hover:bg-sky-50'
+                }`}
+              >
+                Minggu {w}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Unplaced / Feasibility / Conflict Alerts */}
       {((lastResult && lastResult.unplaced.length > 0) || hardConflicts.length > 0 || feasibility.length > 0) && (
@@ -463,7 +521,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                           }
 
                           const sk = makeSlotKey(day, slot.id);
-                          const cell = schedule[activeClassId]?.[sk];
+                          const cell = activeSchedule[activeClassId]?.[sk];
                           const subj = cell ? subjectById.get(cell.subjectId) : undefined;
                           const teach = cell ? teacherById.get(cell.teacherId) : undefined;
                           const style = subj ? SUBJECT_COLOR_STYLES[subj.colorKey] : SUBJECT_COLOR_STYLES.slate;
@@ -507,9 +565,11 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                                       <span className="font-mono truncate">
                                         {teach?.code || '?'} · {cell.roomName || activeClass?.roomName}
                                       </span>
-                                      {cellErrors.length > 0 && (
+                                      {cellErrors.length > 0 ? (
                                         <span className="font-bold text-red-700 shrink-0">Bentrok</span>
-                                      )}
+                                      ) : cell.isRotatedFallback ? (
+                                        <span className="font-semibold text-sky-700 shrink-0">Rotasi</span>
+                                      ) : null}
                                     </div>
                                   </>
                                 ) : (
@@ -604,7 +664,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                       await onUpdateCell(editorTarget.classId, editorTarget.slotKey, {
                         ...activeCell,
                         locked: !activeCell.locked,
-                      });
+                      }, effectiveWeek);
                       setEditorTarget(null);
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
@@ -626,7 +686,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      await onUpdateCell(editorTarget.classId, editorTarget.slotKey, null);
+                      await onUpdateCell(editorTarget.classId, editorTarget.slotKey, null, effectiveWeek);
                       setEditorTarget(null);
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-red-50 border border-red-200 text-red-700 rounded-md hover:bg-red-100 cursor-pointer"
@@ -648,7 +708,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                   const t = teacherById.get(a.teacherId);
                   const roomPool = resolveRoomPool(a, activeClass, subj);
                   const check = canPlaceSingle(
-                    schedule,
+                    activeSchedule,
                     teacherById,
                     editorTarget.classId,
                     a.teacherId,
@@ -672,7 +732,7 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                           teacherId: a.teacherId,
                           roomName: resolvedSingleRoom,
                           locked: activeCell?.locked || false,
-                        });
+                        }, effectiveWeek);
                         setEditorTarget(null);
                       }}
                       className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${

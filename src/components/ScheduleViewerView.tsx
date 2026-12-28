@@ -18,6 +18,7 @@ import {
   getTeacherLoadMap,
   getTeacherMaxJp,
   hasDifferentDayStructures,
+  hasScheduleWeek2,
 } from '../lib/scheduler';
 import { ExportViewMode, exportScheduleToExcel, exportScheduleToPdf } from '../lib/exports';
 
@@ -28,6 +29,7 @@ interface Props {
   classrooms: Classroom[];
   assignments: Assignment[];
   schedule: ScheduleGrid;
+  scheduleWeek2?: ScheduleGrid;
 }
 
 export const ScheduleViewerView: React.FC<Props> = ({
@@ -36,10 +38,17 @@ export const ScheduleViewerView: React.FC<Props> = ({
   subjects,
   classrooms,
   assignments,
-  schedule,
+  schedule: scheduleWeek1,
+  scheduleWeek2,
 }) => {
   const [mode, setMode] = useState<ExportViewMode>('class');
   const [selectedId, setSelectedId] = useState<string>('ALL');
+  const [activeWeek, setActiveWeek] = useState<1 | 2>(1);
+
+  const isTwoWeekActive = useMemo(() => hasScheduleWeek2(scheduleWeek2), [scheduleWeek2]);
+  const effectiveWeek: 1 | 2 = isTwoWeekActive ? activeWeek : 1;
+  const schedule = effectiveWeek === 2 && scheduleWeek2 ? scheduleWeek2 : scheduleWeek1;
+  const weekLabel = isTwoWeekActive ? `Minggu ${effectiveWeek}` : undefined;
 
   const teacherById = useMemo(() => new Map(teachers.map((t) => [t.id, t])), [teachers]);
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
@@ -60,11 +69,11 @@ export const ScheduleViewerView: React.FC<Props> = ({
   };
 
   const handleExportPdf = () => {
-    exportScheduleToPdf(school, teachers, subjects, classrooms, assignments, schedule, mode, selectedId);
+    exportScheduleToPdf(school, teachers, subjects, classrooms, assignments, schedule, mode, selectedId, weekLabel);
   };
 
   const handleExportExcel = () => {
-    exportScheduleToExcel(school, teachers, subjects, classrooms, assignments, schedule);
+    exportScheduleToExcel(school, teachers, subjects, classrooms, assignments, schedule, weekLabel);
   };
 
   const PrintLetterhead = ({ title, subtitle }: { title: string; subtitle: string }) => (
@@ -75,7 +84,9 @@ export const ScheduleViewerView: React.FC<Props> = ({
           {[school.address, school.npsn ? `NPSN: ${school.npsn}` : ''].filter(Boolean).join(' · ')}
         </div>
       )}
-      <div className="mt-3 text-sm font-bold text-slate-900 uppercase">{title}</div>
+      <div className="mt-3 text-sm font-bold text-slate-900 uppercase">
+        {title}{weekLabel ? ` — ${weekLabel}` : ''}
+      </div>
       <div className="text-xs text-slate-600">{subtitle}</div>
     </div>
   );
@@ -134,6 +145,23 @@ export const ScheduleViewerView: React.FC<Props> = ({
               </button>
             ))}
           </div>
+
+          {isTwoWeekActive && (
+            <div className="inline-flex items-center gap-1 p-1 bg-sky-50 border border-sky-200 rounded-lg">
+              {([1, 2] as const).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => setActiveWeek(w)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    effectiveWeek === w ? 'bg-sky-700 text-white' : 'text-sky-800 hover:bg-sky-100'
+                  }`}
+                >
+                  Minggu {w}
+                </button>
+              ))}
+            </div>
+          )}
 
           {mode !== 'school' && (
             <select

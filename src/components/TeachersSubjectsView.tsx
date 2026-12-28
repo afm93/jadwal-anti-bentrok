@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { CalendarOff, Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { CalendarOff, Check, Download, FileSpreadsheet, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import {
   Assignment,
   ScheduleGrid,
@@ -12,6 +12,11 @@ import {
   makeSlotKey,
 } from '../types';
 import { getLessonSlotsForDay, getMaxLessonSlotsPerDay, getTeacherLoadMap } from '../lib/scheduler';
+import {
+  TeacherImportPreview,
+  downloadTeacherImportTemplate,
+  parseTeacherImportFile,
+} from '../lib/importer';
 
 interface Props {
   school: SchoolConfig;
@@ -24,6 +29,7 @@ interface Props {
   onSaveSubject: (s: Subject) => Promise<void> | void;
   onDeleteSubject: (id: string) => Promise<void> | void;
   onApplyPresetRooms: () => Promise<void> | void;
+  onImportTeachersAndSubjects: (newSubjects: Subject[], teachersToCreate: Teacher[], teachersToUpdate: Teacher[]) => Promise<void> | void;
 }
 
 const COLOR_KEYS = Object.keys(SUBJECT_COLOR_STYLES) as SubjectColorKey[];
@@ -39,6 +45,7 @@ export const TeachersSubjectsView: React.FC<Props> = ({
   onSaveSubject,
   onDeleteSubject,
   onApplyPresetRooms,
+  onImportTeachersAndSubjects,
 }) => {
   const [tab, setTab] = useState<'teachers' | 'subjects'>('teachers');
   const [search, setSearch] = useState('');
@@ -49,6 +56,13 @@ export const TeachersSubjectsView: React.FC<Props> = ({
 
   // Subject modal state
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
+
+  // Import modal state
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFileName, setImportFileName] = useState('');
+  const [importPreview, setImportPreview] = useState<TeacherImportPreview | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const loadMap = useMemo(
@@ -160,6 +174,49 @@ export const TeachersSubjectsView: React.FC<Props> = ({
     setAvailabilityTeacher(null);
   };
 
+  const handleImportFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportBusy(true);
+    setImportFileName(file.name);
+    try {
+      const preview = await parseTeacherImportFile(file, teachers, subjects, school.globalMaxJpPerTeacher || 28);
+      setImportPreview(preview);
+    } catch {
+      setImportPreview({
+        newSubjects: [],
+        teachersToCreate: [],
+        teachersToUpdate: [],
+        warnings: ['Gagal membaca file. Pastikan format file adalah .xlsx, .xls, atau .csv yang valid.'],
+        totalRows: 0,
+        skippedRows: 0,
+      });
+    } finally {
+      setImportBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importPreview) return;
+    if (importPreview.teachersToCreate.length === 0 && importPreview.teachersToUpdate.length === 0 && importPreview.newSubjects.length === 0) {
+      return;
+    }
+    setImportBusy(true);
+    try {
+      await onImportTeachersAndSubjects(
+        importPreview.newSubjects,
+        importPreview.teachersToCreate,
+        importPreview.teachersToUpdate
+      );
+      setImportOpen(false);
+      setImportPreview(null);
+      setImportFileName('');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Toolbar */}
@@ -196,6 +253,15 @@ export const TeachersSubjectsView: React.FC<Props> = ({
               className="pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
             />
           </div>
+
+          <button
+            type="button"
+            onClick={() => { setImportPreview(null); setImportFileName(''); setImportOpen(true); }}
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            Impor Excel / CSV
+          </button>
 
           <button
             type="button"
@@ -774,6 +840,193 @@ export const TeachersSubjectsView: React.FC<Props> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Teacher & Subject Import Modal */}
+      {importOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-start justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Impor Data Guru & Mata Pelajaran</h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Unggah file <strong>.xlsx</strong>, <strong>.xls</strong>, atau <strong>.csv</strong>. Guru dengan nama/NIP/kode sama otomatis digabung menjadi satu identitas unik (multi-mapel).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-slate-50 border border-slate-200 rounded-lg">
+              <div className="text-xs text-slate-700 space-y-0.5">
+                <div className="font-semibold text-slate-900">Format kolom yang dikenali otomatis:</div>
+                <div className="font-mono text-[11px] text-slate-600">
+                  Kode Guru · Nama Guru · NIP · Mata Pelajaran · Maks JP · Catatan
+                </div>
+                <div className="text-slate-500">
+                  Pisahkan beberapa mapel dengan koma/titik koma (misal: <span className="font-mono">Matematika, Informatika</span>).
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={downloadTeacherImportTemplate}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Unduh Template Excel
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleImportFileSelect}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={importBusy}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-50 border border-teal-300 hover:bg-teal-100 text-teal-900 text-sm font-medium rounded-lg cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                {importBusy ? 'Membaca file...' : 'Pilih File Excel / CSV'}
+              </button>
+              {importFileName && (
+                <span className="text-xs font-mono text-slate-600 truncate">{importFileName}</span>
+              )}
+            </div>
+
+            {importPreview && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                    <div className="text-slate-500">Baris Dibaca</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                      {importPreview.totalRows}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg">
+                    <div className="text-teal-700">Guru Baru</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-teal-900 mt-0.5">
+                      {importPreview.teachersToCreate.length}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-sky-50 border border-sky-200 rounded-lg">
+                    <div className="text-sky-700">Guru Diperbarui</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-sky-900 mt-0.5">
+                      {importPreview.teachersToUpdate.length}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
+                    <div className="text-emerald-700">Mapel Baru</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-emerald-900 mt-0.5">
+                      {importPreview.newSubjects.length}
+                    </div>
+                  </div>
+                </div>
+
+                {importPreview.warnings.length > 0 && (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 space-y-1 max-h-28 overflow-y-auto">
+                    {importPreview.warnings.map((w, i) => (
+                      <div key={i}>• {w}</div>
+                    ))}
+                  </div>
+                )}
+
+                {importPreview.newSubjects.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700">
+                      Mata Pelajaran Baru yang Akan Dibuat (otomatis mendeteksi aturan Lab & PID):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {importPreview.newSubjects.map((s) => (
+                        <span
+                          key={s.id}
+                          className="px-2 py-1 text-[11px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-900 rounded"
+                        >
+                          {s.code} · {s.name}
+                          {s.defaultRoomName ? ` [${s.defaultRoomName}]` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(importPreview.teachersToCreate.length > 0 || importPreview.teachersToUpdate.length > 0) && (
+                  <div className="border border-slate-200 rounded-lg overflow-hidden max-h-60 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2 w-20">Status</th>
+                          <th className="px-3 py-2 w-16">Kode</th>
+                          <th className="px-3 py-2">Nama Guru</th>
+                          <th className="px-3 py-2">Mapel</th>
+                          <th className="px-3 py-2 w-20 text-right">Maks JP</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {[
+                          ...importPreview.teachersToCreate.map((t) => ({ t, status: 'Baru' as const })),
+                          ...importPreview.teachersToUpdate.map((t) => ({ t, status: 'Gabung' as const })),
+                        ].map(({ t, status }) => {
+                          const allSubjMap = new Map([
+                            ...subjects.map((s) => [s.id, s] as const),
+                            ...importPreview.newSubjects.map((s) => [s.id, s] as const),
+                          ]);
+                          const subjLabels = t.subjectIds.map((id) => allSubjMap.get(id)?.name || id);
+                          return (
+                            <tr key={`${status}_${t.id}`}>
+                              <td className="px-3 py-2 font-semibold">
+                                <span className={status === 'Baru' ? 'text-teal-700' : 'text-sky-700'}>{status}</span>
+                              </td>
+                              <td className="px-3 py-2 font-mono font-semibold text-slate-900">{t.code}</td>
+                              <td className="px-3 py-2 text-slate-900">{t.name}</td>
+                              <td className="px-3 py-2 text-slate-600">{subjLabels.join(', ') || '—'}</td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">{t.maxJpPerWeek}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImport}
+                disabled={
+                  importBusy ||
+                  !importPreview ||
+                  (importPreview.teachersToCreate.length === 0 &&
+                    importPreview.teachersToUpdate.length === 0 &&
+                    importPreview.newSubjects.length === 0)
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                Konfirmasi Impor
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

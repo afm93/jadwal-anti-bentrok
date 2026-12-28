@@ -392,7 +392,11 @@
         },
         "entries": {
           "type": "object",
-          "description": "Map slotKey (Hari|SlotId) ke objek jadwal sel (maksimal 100 entri)."
+          "description": "Map slotKey (Hari|SlotId) ke objek jadwal sel Minggu 1 (maksimal 100 entri)."
+        },
+        "entriesWeek2": {
+          "type": "object",
+          "description": "Map slotKey (Hari|SlotId) ke objek jadwal sel Minggu 2 bergantian (opsional, maksimal 100 entri)."
         },
         "updatedAt": {
           "type": "string",

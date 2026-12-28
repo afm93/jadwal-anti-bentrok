@@ -53,6 +53,10 @@ service cloud.firestore {
       return !('daySchedules' in data) || (data.daySchedules is map && data.daySchedules.size() <= 7);
     }
 
+    function isOptionalScheduleEntries(data, field) {
+      return !(field in data) || (data[field] is map && data[field].size() <= 100);
+    }
+
     // === Validation Blueprints ===
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -198,7 +202,7 @@ service cloud.firestore {
           'ownerId', 'schoolId', 'classId', 'entries', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'schoolId', 'classId', 'entries', 'updatedAt'
+          'ownerId', 'schoolId', 'classId', 'entries', 'entriesWeek2', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -207,6 +211,7 @@ service cloud.firestore {
         && isValidId(data.classId)
         && data.classId == classId
         && data.entries is map && data.entries.size() <= 100
+        && isOptionalScheduleEntries(data, 'entriesWeek2')
         && data.updatedAt is timestamp;
     }
 
@@ -387,7 +392,7 @@ service cloud.firestore {
           && incoming().schoolId == existing().schoolId
           && incoming().classId == existing().classId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'entriesWeek2', 'updatedAt'])
           && isParentSchoolOwner(schoolId);
         allow delete: if isVerified() && isValidId(schoolId) && isValidId(classId) && existing().ownerId == request.auth.uid;
       }

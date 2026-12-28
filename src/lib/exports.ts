@@ -31,7 +31,8 @@ export function exportScheduleToExcel(
   subjects: Subject[],
   classrooms: Classroom[],
   assignments: Assignment[],
-  schedule: ScheduleGrid
+  schedule: ScheduleGrid,
+  weekLabel?: string
 ): void {
   const wb = XLSX.utils.book_new();
   const alignedRows = getDayAlignedRows(school);
@@ -42,9 +43,10 @@ export function exportScheduleToExcel(
   const loadMap = getTeacherLoadMap(school, teachers, assignments, schedule);
 
   // Sheet 1: Keseluruhan Sekolah
+  const weekTag = weekLabel ? ` — ${weekLabel.toUpperCase()}` : '';
   const schoolRows: (string | number)[][] = [
     [school.name.toUpperCase()],
-    [`JADWAL PELAJARAN KESELURUHAN — TAHUN PELAJARAN ${school.academicYear} (${school.semester})`],
+    [`JADWAL PELAJARAN KESELURUHAN${weekTag} — TAHUN PELAJARAN ${school.academicYear} (${school.semester})`],
     [],
     ['Hari', 'Jam / Slot', 'Waktu', ...classrooms.map((c) => `Kelas ${c.name} (${c.roomName})`)],
   ];
@@ -71,7 +73,8 @@ export function exportScheduleToExcel(
           if (!cell) return '-';
           const subj = subjectById.get(cell.subjectId);
           const teach = teacherById.get(cell.teacherId);
-          return `${subj?.code || '?'} - ${teach?.code || '?'}${cell.roomName && cell.roomName !== cls.roomName ? ` (${cell.roomName})` : ''}`;
+          const rotTag = cell.isRotatedFallback ? ' [Rotasi]' : '';
+          return `${subj?.code || '?'} - ${teach?.code || '?'}${cell.roomName && cell.roomName !== cls.roomName ? ` (${cell.roomName})` : ''}${rotTag}`;
         }),
       ]);
     }
@@ -275,7 +278,8 @@ export function exportScheduleToExcel(
     XLSX.utils.book_append_sheet(wb, wsRoom, 'Per Ruang');
   }
 
-  const filename = `Jadwal_${safeFileName(school.name)}_${safeFileName(school.academicYear)}_${school.semester}.xlsx`;
+  const weekSuffix = weekLabel ? `_${safeFileName(weekLabel)}` : '';
+  const filename = `Jadwal_${safeFileName(school.name)}_${safeFileName(school.academicYear)}_${school.semester}${weekSuffix}.xlsx`;
   XLSX.writeFile(wb, filename);
 }
 
@@ -350,9 +354,12 @@ export function exportScheduleToPdf(
   assignments: Assignment[],
   schedule: ScheduleGrid,
   mode: ExportViewMode,
-  selectedId?: string
+  selectedId?: string,
+  weekLabel?: string
 ): void {
   const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const weekTag = weekLabel ? ` — ${weekLabel.toUpperCase()}` : '';
+  const weekSuffix = weekLabel ? `_${safeFileName(weekLabel)}` : '';
   const alignedRows = getDayAlignedRows(school);
   const diffDays = hasDifferentDayStructures(school);
   const teacherById = new Map(teachers.map((t) => [t.id, t]));
@@ -363,7 +370,7 @@ export function exportScheduleToPdf(
     const startY = drawPdfHeader(
       pdf,
       school,
-      'JADWAL PELAJARAN KESELURUHAN SEKOLAH',
+      `JADWAL PELAJARAN KESELURUHAN SEKOLAH${weekTag}`,
       `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester}`
     );
     const head = [['Hari', 'Jam / Waktu', ...classrooms.map((c) => `${c.name}\n(${c.roomName})`)]];
@@ -402,7 +409,7 @@ export function exportScheduleToPdf(
     });
     const finalY = (pdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 140;
     drawPdfSignatures(pdf, school, finalY);
-    pdf.save(`Jadwal_Sekolah_${safeFileName(school.name)}.pdf`);
+    pdf.save(`Jadwal_Sekolah_${safeFileName(school.name)}${weekSuffix}.pdf`);
     return;
   }
 
@@ -414,7 +421,7 @@ export function exportScheduleToPdf(
       const startY = drawPdfHeader(
         pdf,
         school,
-        `JADWAL PELAJARAN KELAS ${cls.name}`,
+        `JADWAL PELAJARAN KELAS ${cls.name}${weekTag}`,
         `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester} · Ruang: ${cls.roomName} · Wali Kelas: ${wali?.name || '-'}`
       );
       const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
@@ -453,7 +460,7 @@ export function exportScheduleToPdf(
       const finalY = (pdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 140;
       drawPdfSignatures(pdf, school, finalY);
     });
-    pdf.save(`Jadwal_Kelas_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0]?.name || 'kelas' : 'Semua')}.pdf`);
+    pdf.save(`Jadwal_Kelas_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0]?.name || 'kelas' : 'Semua')}${weekSuffix}.pdf`);
     return;
   }
 
@@ -468,7 +475,7 @@ export function exportScheduleToPdf(
       const startY = drawPdfHeader(
         pdf,
         school,
-        `JADWAL MENGAJAR GURU: ${t.name.toUpperCase()}`,
+        `JADWAL MENGAJAR GURU: ${t.name.toUpperCase()}${weekTag}`,
         `Kode: ${t.code} · NIP: ${t.nip || '-'} · Mapel: ${subjNames || '-'} · Beban: ${load?.scheduledJp || 0}/${load?.assignedJp || 0} JP`
       );
       const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
@@ -514,7 +521,7 @@ export function exportScheduleToPdf(
       const finalY = (pdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 140;
       drawPdfSignatures(pdf, school, finalY);
     });
-    pdf.save(`Jadwal_Guru_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0]?.name || 'guru' : 'Semua')}.pdf`);
+    pdf.save(`Jadwal_Guru_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0]?.name || 'guru' : 'Semua')}${weekSuffix}.pdf`);
     return;
   }
 
@@ -534,7 +541,7 @@ export function exportScheduleToPdf(
       const startY = drawPdfHeader(
         pdf,
         school,
-        `JADWAL PENGGUNAAN RUANG: ${roomName.toUpperCase()}`,
+        `JADWAL PENGGUNAAN RUANG: ${roomName.toUpperCase()}${weekTag}`,
         `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester} · Pemakaian: ${usedJp} JP / Minggu`
       );
       const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
@@ -579,7 +586,7 @@ export function exportScheduleToPdf(
       const finalY = (pdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 140;
       drawPdfSignatures(pdf, school, finalY);
     });
-    pdf.save(`Jadwal_Ruang_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0] || 'ruang' : 'Semua')}.pdf`);
+    pdf.save(`Jadwal_Ruang_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0] || 'ruang' : 'Semua')}${weekSuffix}.pdf`);
     return;
   }
 
@@ -590,7 +597,7 @@ export function exportScheduleToPdf(
     const startY = drawPdfHeader(
       pdf,
       school,
-      `JADWAL MATA PELAJARAN: ${subj.name.toUpperCase()} (${subj.code})`,
+      `JADWAL MATA PELAJARAN: ${subj.name.toUpperCase()} (${subj.code})${weekTag}`,
       `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester}`
     );
     const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
@@ -634,5 +641,5 @@ export function exportScheduleToPdf(
     const finalY = (pdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 140;
     drawPdfSignatures(pdf, school, finalY);
   });
-  pdf.save(`Jadwal_Mapel_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0]?.name || 'mapel' : 'Semua')}.pdf`);
+  pdf.save(`Jadwal_Mapel_${safeFileName(selectedId && selectedId !== 'ALL' ? targets[0]?.name || 'mapel' : 'Semua')}${weekSuffix}.pdf`);
 }
