@@ -49,6 +49,10 @@ service cloud.firestore {
       return val is list && val.size() <= maxSize && (val.size() == 0 || val[0] is map);
     }
 
+    function isOptionalDaySchedules(data) {
+      return !('daySchedules' in data) || (data.daySchedules is map && data.daySchedules.size() <= 7);
+    }
+
     // === Validation Blueprints ===
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -74,7 +78,7 @@ service cloud.firestore {
           'curriculumHeadName', 'curriculumHeadNip',
           'academicYear', 'semester',
           'globalMaxJpPerTeacher', 'activeDays', 'jpDurationMinutes',
-          'timeSlots', 'createdAt', 'updatedAt'
+          'timeSlots', 'daySchedules', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -92,6 +96,7 @@ service cloud.firestore {
         && isBoundedStringList(data.activeDays, 7)
         && data.jpDurationMinutes is int && data.jpDurationMinutes >= 15 && data.jpDurationMinutes <= 120
         && isBoundedMapList(data.timeSlots, 20)
+        && isOptionalDaySchedules(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -249,7 +254,7 @@ service cloud.firestore {
           'curriculumHeadName', 'curriculumHeadNip',
           'academicYear', 'semester',
           'globalMaxJpPerTeacher', 'activeDays', 'jpDurationMinutes',
-          'timeSlots', 'updatedAt'
+          'timeSlots', 'daySchedules', 'updatedAt'
         ]);
       allow delete: if isVerified() && isValidId(schoolId) && existing().ownerId == request.auth.uid;
 

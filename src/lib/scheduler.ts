@@ -17,6 +17,100 @@ import {
   parseSlotKey,
 } from '../types';
 
+export function getSlotsForDay(school: SchoolConfig, day: DayName): TimeSlot[] {
+  const custom = school.daySchedules?.[day];
+  const src = Array.isArray(custom) && custom.length > 0 ? custom : school.timeSlots;
+  return [...src].sort((a, b) => a.order - b.order);
+}
+
+export function getLessonSlotsForDay(school: SchoolConfig, day: DayName): TimeSlot[] {
+  return getSlotsForDay(school, day).filter((s) => s.type === 'lesson');
+}
+
+export function getWeeklyCapacity(school: SchoolConfig): number {
+  let total = 0;
+  for (const day of school.activeDays) {
+    total += getLessonSlotsForDay(school, day).length;
+  }
+  return total;
+}
+
+export function getMaxLessonSlotsPerDay(school: SchoolConfig): number {
+  let max = 0;
+  for (const day of school.activeDays) {
+    max = Math.max(max, getLessonSlotsForDay(school, day).length);
+  }
+  return max;
+}
+
+export function hasDifferentDayStructures(school: SchoolConfig): boolean {
+  if (school.activeDays.length <= 1) return false;
+  const sig = (slots: TimeSlot[]) =>
+    slots.map((s) => `${s.type}:${s.label}:${s.startTime}-${s.endTime}`).join('|');
+  const base = sig(getSlotsForDay(school, school.activeDays[0]));
+  for (let i = 1; i < school.activeDays.length; i++) {
+    if (sig(getSlotsForDay(school, school.activeDays[i])) !== base) return true;
+  }
+  return false;
+}
+
+export interface DayAlignedRow {
+  rowIndex: number;
+  label: string;
+  startTime: string;
+  endTime: string;
+  isUniformBreak: boolean;
+  isUniformLesson: boolean;
+  byDay: Partial<Record<DayName, TimeSlot>>;
+}
+
+/**
+ * Aligns per-day slot lists into rows (0..maxSlots-1) so tables with days as columns
+ * accurately display each day's own lessons, breaks, ceremonies, and shorter days (e.g., Jumat).
+ */
+export function getDayAlignedRows(school: SchoolConfig): DayAlignedRow[] {
+  const days = school.activeDays;
+  const dayLists = new Map<DayName, TimeSlot[]>();
+  let maxRows = 0;
+  for (const d of days) {
+    const list = getSlotsForDay(school, d);
+    dayLists.set(d, list);
+    maxRows = Math.max(maxRows, list.length);
+  }
+  const rows: DayAlignedRow[] = [];
+  for (let i = 0; i < maxRows; i++) {
+    const byDay: Partial<Record<DayName, TimeSlot>> = {};
+    let first: TimeSlot | undefined;
+    let allBreakSame = true;
+    let allLesson = true;
+    for (const d of days) {
+      const s = dayLists.get(d)?.[i];
+      if (s) {
+        byDay[d] = s;
+        if (!first) first = s;
+        if (s.type === 'lesson') allBreakSame = false;
+        else allLesson = false;
+        if (first && (s.label !== first.label || s.startTime !== first.startTime || s.endTime !== first.endTime)) {
+          allBreakSame = false;
+        }
+      } else {
+        allBreakSame = false;
+        allLesson = false;
+      }
+    }
+    rows.push({
+      rowIndex: i,
+      label: first?.type === 'lesson' && first.jpNumber ? `JP ${first.jpNumber}` : first?.label || `Slot ${i + 1}`,
+      startTime: first?.startTime || '',
+      endTime: first?.endTime || '',
+      isUniformBreak: Boolean(first && first.type !== 'lesson' && allBreakSame),
+      isUniformLesson: Boolean(first && allLesson),
+      byDay,
+    });
+  }
+  return rows;
+}
+
 export function getLessonSlots(school: SchoolConfig): TimeSlot[] {
   return [...school.timeSlots]
     .filter((s) => s.type === 'lesson')
@@ -153,14 +247,13 @@ export function getTeacherLoadMap(
   assignments: Assignment[],
   schedule: ScheduleGrid
 ): Map<string, TeacherLoadSummary> {
-  const lessonSlots = getLessonSlots(school);
-  const totalSlots = school.activeDays.length * lessonSlots.length;
   const activeKeySet = new Set<string>();
   for (const d of school.activeDays) {
-    for (const s of lessonSlots) {
+    for (const s of getLessonSlotsForDay(school, d)) {
       activeKeySet.add(makeSlotKey(d, s.id));
     }
   }
+  const totalSlots = activeKeySet.size;
 
   const map = new Map<string, TeacherLoadSummary>();
   for (const t of teachers) {
@@ -210,14 +303,13 @@ export function analyzeFeasibility(
   assignments: Assignment[]
 ): FeasibilityIssue[] {
   const issues: FeasibilityIssue[] = [];
-  const lessonSlots = getLessonSlots(school);
-  const totalWeeklySlots = school.activeDays.length * lessonSlots.length;
+  const totalWeeklySlots = getWeeklyCapacity(school);
 
   const teacherById = new Map(teachers.map((t) => [t.id, t]));
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const classById = new Map(classrooms.map((c) => [c.id, c]));
 
-  if (school.activeDays.length === 0 || lessonSlots.length === 0) {
+  if (school.activeDays.length === 0 || totalWeeklySlots === 0) {
     issues.push({
       id: 'no_slots',
       severity: 'error',
@@ -341,13 +433,21 @@ export function detectConflicts(
   schedule: ScheduleGrid
 ): ScheduleConflict[] {
   const conflicts: ScheduleConflict[] = [];
-  const lessonSlotIds = new Set(getLessonSlots(school).map((s) => s.id));
   const activeDaySet = new Set<string>(school.activeDays);
   const teacherById = new Map(teachers.map((t) => [t.id, t]));
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const classById = new Map(classrooms.map((c) => [c.id, c]));
   const assignmentById = new Map(assignments.map((a) => [a.id, a]));
-  const slotById = new Map(school.timeSlots.map((s) => [s.id, s]));
+
+  const validLessonKeys = new Set<string>();
+  const slotInfoByKey = new Map<string, TimeSlot>();
+  for (const d of school.activeDays) {
+    for (const s of getSlotsForDay(school, d)) {
+      const sk = makeSlotKey(d, s.id);
+      slotInfoByKey.set(sk, s);
+      if (s.type === 'lesson') validLessonKeys.add(sk);
+    }
+  }
 
   const teacherOccupancy = new Map<string, Array<{ classId: string; subjectId: string }>>();
   const roomOccupancy = new Map<string, Array<{ classId: string; subjectId: string; teacherId: string }>>();
@@ -361,12 +461,12 @@ export function detectConflicts(
       const cell = classSlots[slotKey];
       if (!cell) continue;
       const { day, slotId } = parseSlotKey(slotKey);
-      const slotInfo = slotById.get(slotId);
+      const slotInfo = slotInfoByKey.get(slotKey);
       const subj = subjectById.get(cell.subjectId);
       const asg = assignmentById.get(cell.assignmentId);
 
-      // Non-teaching / inactive slot check
-      if (!activeDaySet.has(day) || !lessonSlotIds.has(slotId)) {
+      // Non-teaching / inactive slot check (per-day aware!)
+      if (!activeDaySet.has(day) || !validLessonKeys.has(slotKey)) {
         conflicts.push({
           id: `non_teach_${classId}_${slotKey}`,
           severity: 'error',
@@ -443,7 +543,7 @@ export function detectConflicts(
       const [slotKey, teacherId] = key.split('__');
       const { day, slotId } = parseSlotKey(slotKey);
       const t = teacherById.get(teacherId);
-      const slotInfo = slotById.get(slotId);
+      const slotInfo = slotInfoByKey.get(slotKey);
       const details = list
         .map((x) => `${classById.get(x.classId)?.name || x.classId} (${subjectById.get(x.subjectId)?.code || 'Mapel'})`)
         .join(' & ');
@@ -465,7 +565,7 @@ export function detectConflicts(
     if (list.length > 1) {
       const [slotKey, roomLower] = key.split('__');
       const { day, slotId } = parseSlotKey(slotKey);
-      const slotInfo = slotById.get(slotId);
+      const slotInfo = slotInfoByKey.get(slotKey);
       const classNames = list.map((x) => classById.get(x.classId)?.name || x.classId).join(' & ');
       const originalRoom =
         schedule[list[0].classId]?.[slotKey]?.roomName ||
@@ -677,7 +777,6 @@ export function generateSchedule(
   preserveLockedFrom?: ScheduleGrid
 ): GenerationResult {
   const feasibilityIssues = analyzeFeasibility(school, teachers, subjects, classrooms, assignments);
-  const lessonSlots = getLessonSlots(school);
   const days = school.activeDays;
 
   const teacherById = new Map(teachers.map((t) => [t.id, t]));
@@ -688,7 +787,33 @@ export function generateSchedule(
 
   const totalRequiredJp = assignments.reduce((acc, a) => acc + a.jpPerWeek, 0);
 
-  if (days.length === 0 || lessonSlots.length === 0 || assignments.length === 0) {
+  // Build per-day lesson lists & break-between markers
+  const lessonSlotsByDay = new Map<DayName, TimeSlot[]>();
+  const breakBetweenByDay = new Map<DayName, Set<string>>();
+  const slotKeyList: Array<{ day: DayName; slotId: string; orderIdx: number; key: string }> = [];
+
+  for (const d of days) {
+    const ordered = getSlotsForDay(school, d);
+    const brkSet = new Set<string>();
+    for (let i = 1; i < ordered.length; i++) {
+      if (ordered[i].type === 'lesson' && ordered[i - 1].type !== 'lesson') {
+        brkSet.add(ordered[i].id);
+      }
+    }
+    breakBetweenByDay.set(d, brkSet);
+    const lessons = ordered.filter((s) => s.type === 'lesson');
+    lessonSlotsByDay.set(d, lessons);
+    lessons.forEach((s, idx) => {
+      slotKeyList.push({
+        day: d,
+        slotId: s.id,
+        orderIdx: idx,
+        key: makeSlotKey(d, s.id),
+      });
+    });
+  }
+
+  if (days.length === 0 || slotKeyList.length === 0 || assignments.length === 0) {
     return {
       grid: preserveLockedFrom ? cloneGrid(preserveLockedFrom) : {},
       placedJp: 0,
@@ -699,26 +824,6 @@ export function generateSchedule(
       success: false,
       attemptsUsed: 0,
     };
-  }
-
-  const allOrdered = getAllOrderedSlots(school);
-  const breakBetweenSet = new Set<string>();
-  for (let i = 1; i < allOrdered.length; i++) {
-    if (allOrdered[i].type === 'lesson' && allOrdered[i - 1].type !== 'lesson') {
-      breakBetweenSet.add(allOrdered[i].id);
-    }
-  }
-
-  const slotKeyList: Array<{ day: DayName; slotId: string; orderIdx: number; key: string }> = [];
-  for (const d of days) {
-    lessonSlots.forEach((s, idx) => {
-      slotKeyList.push({
-        day: d,
-        slotId: s.id,
-        orderIdx: idx,
-        key: makeSlotKey(d, s.id),
-      });
-    });
   }
 
   // Build locked seed grid (respecting strictly valid locked cells only)
@@ -946,9 +1051,11 @@ export function generateSchedule(
       if (blk.size === 2 && (teacherJpCount.get(blk.teacherId) || 0) + 2 <= (teacherMaxMap.get(blk.teacherId) ?? 60)) {
         let bestPair: { day: DayName; sk1: string; sk2: string; r1: string; r2: string; score: number } | null = null;
         for (const day of days) {
-          for (let i = 0; i < lessonSlots.length - 1; i++) {
-            const s1 = lessonSlots[i];
-            const s2 = lessonSlots[i + 1];
+          const dayLessons = lessonSlotsByDay.get(day) || [];
+          const dayBreaks = breakBetweenByDay.get(day);
+          for (let i = 0; i < dayLessons.length - 1; i++) {
+            const s1 = dayLessons[i];
+            const s2 = dayLessons[i + 1];
             const sk1 = makeSlotKey(day, s1.id);
             const sk2 = makeSlotKey(day, s2.id);
             const r1 = canFitSingleFast(blk.classId, blk.teacherId, blk.roomPool, sk1, undefined, true);
@@ -956,7 +1063,7 @@ export function generateSchedule(
             const r2 = canFitSingleFast(blk.classId, blk.teacherId, blk.roomPool, sk2, r1, true);
             if (!r2) continue;
             const sameRoomBonus = r1.toLowerCase() === r2.toLowerCase() ? 0 : 1.5;
-            const brkPenalty = breakBetweenSet.has(s2.id) ? 6 : 0;
+            const brkPenalty = dayBreaks?.has(s2.id) ? 6 : 0;
             const sc =
               scoreSinglePlacement(blk.classId, blk.subjectId, blk.teacherId, blk.poolSignature, sk1, day, i) +
               sameRoomBonus +

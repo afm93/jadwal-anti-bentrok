@@ -91,7 +91,11 @@
         },
         "timeSlots": {
           "type": "array",
-          "description": "Konfigurasi jam pelajaran dan waktu istirahat (maksimal 20 slot)."
+          "description": "Konfigurasi jam pelajaran dan waktu istirahat default (maksimal 20 slot)."
+        },
+        "daySchedules": {
+          "type": "object",
+          "description": "Struktur jam pelajaran & waktu istirahat khusus per hari Senin-Sabtu (maksimal 7 hari)."
         },
         "city": {
           "type": "string",

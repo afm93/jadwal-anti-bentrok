@@ -10,7 +10,14 @@ import {
   Teacher,
   makeSlotKey,
 } from '../types';
-import { getAllOrderedSlots, getSpecialRoomList, getTeacherLoadMap, getTeacherMaxJp } from './scheduler';
+import {
+  getDayAlignedRows,
+  getSlotsForDay,
+  getSpecialRoomList,
+  getTeacherLoadMap,
+  getTeacherMaxJp,
+  hasDifferentDayStructures,
+} from './scheduler';
 
 export type ExportViewMode = 'school' | 'class' | 'teacher' | 'subject' | 'room';
 
@@ -27,7 +34,8 @@ export function exportScheduleToExcel(
   schedule: ScheduleGrid
 ): void {
   const wb = XLSX.utils.book_new();
-  const orderedSlots = getAllOrderedSlots(school);
+  const alignedRows = getDayAlignedRows(school);
+  const diffDays = hasDifferentDayStructures(school);
   const teacherById = new Map(teachers.map((t) => [t.id, t]));
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const classById = new Map(classrooms.map((c) => [c.id, c]));
@@ -42,7 +50,8 @@ export function exportScheduleToExcel(
   ];
 
   for (const day of school.activeDays) {
-    for (const slot of orderedSlots) {
+    const daySlots = getSlotsForDay(school, day);
+    for (const slot of daySlots) {
       const sk = makeSlotKey(day, slot.id);
       if (slot.type !== 'lesson') {
         schoolRows.push([
@@ -80,21 +89,27 @@ export function exportScheduleToExcel(
   for (const cls of classrooms) {
     const wali = teacherById.get(cls.homeroomTeacherId);
     classRows.push([`KELAS: ${cls.name} | Ruang Utama: ${cls.roomName} | Wali Kelas: ${wali?.name || '-'}`]);
-    classRows.push(['Jam / Waktu', ...school.activeDays]);
-    for (const slot of orderedSlots) {
-      const label = `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})`;
-      if (slot.type !== 'lesson') {
-        classRows.push([label, ...school.activeDays.map(() => slot.label)]);
+    classRows.push([diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]);
+    for (const row of alignedRows) {
+      const label = diffDays
+        ? `Slot ${row.rowIndex + 1}`
+        : `${row.label} (${row.startTime}-${row.endTime})`;
+      if (row.isUniformBreak) {
+        classRows.push([`${row.label} (${row.startTime}-${row.endTime})`, ...school.activeDays.map(() => row.label)]);
         continue;
       }
       classRows.push([
         label,
         ...school.activeDays.map((day) => {
+          const slot = row.byDay[day];
+          if (!slot) return '-';
+          if (slot.type !== 'lesson') return `${slot.label} (${slot.startTime}-${slot.endTime})`;
+          const prefix = diffDays ? `[${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} ${slot.startTime}] ` : '';
           const cell = schedule[cls.id]?.[makeSlotKey(day, slot.id)];
-          if (!cell) return '-';
+          if (!cell) return `${prefix}-`;
           const subj = subjectById.get(cell.subjectId);
           const teach = teacherById.get(cell.teacherId);
-          return `${subj?.name || '?'} (${teach?.code || '?'})`;
+          return `${prefix}${subj?.name || '?'} (${teach?.code || '?'})`;
         }),
       ]);
     }
@@ -118,16 +133,22 @@ export function exportScheduleToExcel(
     teacherRows.push([
       `GURU: ${t.code} - ${t.name} | NIP: ${t.nip || '-'} | Mapel: ${subjNames || '-'} | Beban: ${load?.scheduledJp || 0}/${load?.assignedJp || 0} JP (Maks ${getTeacherMaxJp(t, school)} JP)`,
     ]);
-    teacherRows.push(['Jam / Waktu', ...school.activeDays]);
-    for (const slot of orderedSlots) {
-      const label = `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})`;
-      if (slot.type !== 'lesson') {
-        teacherRows.push([label, ...school.activeDays.map(() => slot.label)]);
+    teacherRows.push([diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]);
+    for (const row of alignedRows) {
+      const label = diffDays
+        ? `Slot ${row.rowIndex + 1}`
+        : `${row.label} (${row.startTime}-${row.endTime})`;
+      if (row.isUniformBreak) {
+        teacherRows.push([`${row.label} (${row.startTime}-${row.endTime})`, ...school.activeDays.map(() => row.label)]);
         continue;
       }
       teacherRows.push([
         label,
         ...school.activeDays.map((day) => {
+          const slot = row.byDay[day];
+          if (!slot) return '-';
+          if (slot.type !== 'lesson') return `${slot.label} (${slot.startTime}-${slot.endTime})`;
+          const prefix = diffDays ? `[${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} ${slot.startTime}] ` : '';
           const sk = makeSlotKey(day, slot.id);
           const found: string[] = [];
           for (const cls of classrooms) {
@@ -137,9 +158,9 @@ export function exportScheduleToExcel(
               found.push(`${cls.name} · ${subj?.code || '?'}`);
             }
           }
-          if (found.length > 0) return found.join(' | ');
-          if (t.unavailableSlots.includes(sk)) return 'TIDAK TERSEDIA';
-          return '-';
+          if (found.length > 0) return `${prefix}${found.join(' | ')}`;
+          if (t.unavailableSlots.includes(sk)) return `${prefix}TIDAK TERSEDIA`;
+          return `${prefix}-`;
         }),
       ]);
     }
@@ -217,16 +238,22 @@ export function exportScheduleToExcel(
         }
       }
       roomRows.push([`RUANG: ${roomName} | Total Pemakaian: ${usedJp} JP / Minggu`]);
-      roomRows.push(['Jam / Waktu', ...school.activeDays]);
-      for (const slot of orderedSlots) {
-        const label = `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})`;
-        if (slot.type !== 'lesson') {
-          roomRows.push([label, ...school.activeDays.map(() => slot.label)]);
+      roomRows.push([diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]);
+      for (const row of alignedRows) {
+        const label = diffDays
+          ? `Slot ${row.rowIndex + 1}`
+          : `${row.label} (${row.startTime}-${row.endTime})`;
+        if (row.isUniformBreak) {
+          roomRows.push([`${row.label} (${row.startTime}-${row.endTime})`, ...school.activeDays.map(() => row.label)]);
           continue;
         }
         roomRows.push([
           label,
           ...school.activeDays.map((day) => {
+            const slot = row.byDay[day];
+            if (!slot) return '-';
+            if (slot.type !== 'lesson') return `${slot.label} (${slot.startTime}-${slot.endTime})`;
+            const prefix = diffDays ? `[${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} ${slot.startTime}] ` : '';
             const sk = makeSlotKey(day, slot.id);
             const hits: string[] = [];
             for (const cls of classrooms) {
@@ -237,7 +264,7 @@ export function exportScheduleToExcel(
                 hits.push(`${cls.name} · ${subj?.code || '?'} (${t?.code || '?'})`);
               }
             }
-            return hits.length > 0 ? hits.join(' | ') : '-';
+            return hits.length > 0 ? `${prefix}${hits.join(' | ')}` : `${prefix}-`;
           }),
         ]);
       }
@@ -326,7 +353,8 @@ export function exportScheduleToPdf(
   selectedId?: string
 ): void {
   const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  const orderedSlots = getAllOrderedSlots(school);
+  const alignedRows = getDayAlignedRows(school);
+  const diffDays = hasDifferentDayStructures(school);
   const teacherById = new Map(teachers.map((t) => [t.id, t]));
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const loadMap = getTeacherLoadMap(school, teachers, assignments, schedule);
@@ -341,7 +369,8 @@ export function exportScheduleToPdf(
     const head = [['Hari', 'Jam / Waktu', ...classrooms.map((c) => `${c.name}\n(${c.roomName})`)]];
     const body: string[][] = [];
     for (const day of school.activeDays) {
-      for (const slot of orderedSlots) {
+      const daySlots = getSlotsForDay(school, day);
+      for (const slot of daySlots) {
         const sk = makeSlotKey(day, slot.id);
         const timeStr = `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label}\n${slot.startTime}-${slot.endTime}`;
         if (slot.type !== 'lesson') {
@@ -388,20 +417,26 @@ export function exportScheduleToPdf(
         `JADWAL PELAJARAN KELAS ${cls.name}`,
         `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester} · Ruang: ${cls.roomName} · Wali Kelas: ${wali?.name || '-'}`
       );
-      const head = [['Jam / Waktu', ...school.activeDays]];
-      const body = orderedSlots.map((slot) => {
-        const label = `${slot.jpNumber ? `Jam ke-${slot.jpNumber}` : slot.label}\n${slot.startTime} - ${slot.endTime}`;
-        if (slot.type !== 'lesson') {
-          return [label, ...school.activeDays.map(() => slot.label.toUpperCase())];
+      const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
+      const body = alignedRows.map((row) => {
+        if (row.isUniformBreak) {
+          return [`${row.label}\n${row.startTime} - ${row.endTime}`, ...school.activeDays.map(() => row.label.toUpperCase())];
         }
+        const label = diffDays
+          ? `Slot ${row.rowIndex + 1}`
+          : `${row.label}\n${row.startTime} - ${row.endTime}`;
         return [
           label,
           ...school.activeDays.map((day) => {
+            const slot = row.byDay[day];
+            if (!slot) return '-';
+            if (slot.type !== 'lesson') return `${slot.label.toUpperCase()}\n${slot.startTime}-${slot.endTime}`;
+            const timeTag = diffDays ? `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})\n` : '';
             const cell = schedule[cls.id]?.[makeSlotKey(day, slot.id)];
-            if (!cell) return '-';
+            if (!cell) return `${timeTag}-`;
             const subj = subjectById.get(cell.subjectId);
             const teach = teacherById.get(cell.teacherId);
-            return `${subj?.name || '?'}\n${teach?.name || '?'} (${teach?.code || '?'})${cell.roomName && cell.roomName !== cls.roomName ? `\n[${cell.roomName}]` : ''}`;
+            return `${timeTag}${subj?.name || '?'}\n${teach?.name || '?'} (${teach?.code || '?'})${cell.roomName && cell.roomName !== cls.roomName ? `\n[${cell.roomName}]` : ''}`;
           }),
         ];
       });
@@ -436,15 +471,21 @@ export function exportScheduleToPdf(
         `JADWAL MENGAJAR GURU: ${t.name.toUpperCase()}`,
         `Kode: ${t.code} · NIP: ${t.nip || '-'} · Mapel: ${subjNames || '-'} · Beban: ${load?.scheduledJp || 0}/${load?.assignedJp || 0} JP`
       );
-      const head = [['Jam / Waktu', ...school.activeDays]];
-      const body = orderedSlots.map((slot) => {
-        const label = `${slot.jpNumber ? `Jam ke-${slot.jpNumber}` : slot.label}\n${slot.startTime} - ${slot.endTime}`;
-        if (slot.type !== 'lesson') {
-          return [label, ...school.activeDays.map(() => slot.label.toUpperCase())];
+      const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
+      const body = alignedRows.map((row) => {
+        if (row.isUniformBreak) {
+          return [`${row.label}\n${row.startTime} - ${row.endTime}`, ...school.activeDays.map(() => row.label.toUpperCase())];
         }
+        const label = diffDays
+          ? `Slot ${row.rowIndex + 1}`
+          : `${row.label}\n${row.startTime} - ${row.endTime}`;
         return [
           label,
           ...school.activeDays.map((day) => {
+            const slot = row.byDay[day];
+            if (!slot) return '-';
+            if (slot.type !== 'lesson') return `${slot.label.toUpperCase()}\n${slot.startTime}-${slot.endTime}`;
+            const timeTag = diffDays ? `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})\n` : '';
             const sk = makeSlotKey(day, slot.id);
             const hits: string[] = [];
             for (const cls of classrooms) {
@@ -454,9 +495,9 @@ export function exportScheduleToPdf(
                 hits.push(`Kelas ${cls.name}\n${subj?.name || '?'}\n[${cell.roomName || cls.roomName}]`);
               }
             }
-            if (hits.length > 0) return hits.join('\n---\n');
-            if (t.unavailableSlots.includes(sk)) return 'Tidak Tersedia';
-            return '-';
+            if (hits.length > 0) return `${timeTag}${hits.join('\n---\n')}`;
+            if (t.unavailableSlots.includes(sk)) return `${timeTag}Tidak Tersedia`;
+            return `${timeTag}-`;
           }),
         ];
       });
@@ -496,15 +537,21 @@ export function exportScheduleToPdf(
         `JADWAL PENGGUNAAN RUANG: ${roomName.toUpperCase()}`,
         `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester} · Pemakaian: ${usedJp} JP / Minggu`
       );
-      const head = [['Jam / Waktu', ...school.activeDays]];
-      const body = orderedSlots.map((slot) => {
-        const label = `${slot.jpNumber ? `Jam ke-${slot.jpNumber}` : slot.label}\n${slot.startTime} - ${slot.endTime}`;
-        if (slot.type !== 'lesson') {
-          return [label, ...school.activeDays.map(() => slot.label.toUpperCase())];
+      const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
+      const body = alignedRows.map((row) => {
+        if (row.isUniformBreak) {
+          return [`${row.label}\n${row.startTime} - ${row.endTime}`, ...school.activeDays.map(() => row.label.toUpperCase())];
         }
+        const label = diffDays
+          ? `Slot ${row.rowIndex + 1}`
+          : `${row.label}\n${row.startTime} - ${row.endTime}`;
         return [
           label,
           ...school.activeDays.map((day) => {
+            const slot = row.byDay[day];
+            if (!slot) return '-';
+            if (slot.type !== 'lesson') return `${slot.label.toUpperCase()}\n${slot.startTime}-${slot.endTime}`;
+            const timeTag = diffDays ? `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})\n` : '';
             const sk = makeSlotKey(day, slot.id);
             const hits: string[] = [];
             for (const cls of classrooms) {
@@ -515,7 +562,7 @@ export function exportScheduleToPdf(
                 hits.push(`Kelas ${cls.name}\n${subj?.name || '?'}\n(${t?.code || '?'})`);
               }
             }
-            return hits.length > 0 ? hits.join('\n---\n') : '-';
+            return hits.length > 0 ? `${timeTag}${hits.join('\n---\n')}` : `${timeTag}-`;
           }),
         ];
       });
@@ -546,15 +593,21 @@ export function exportScheduleToPdf(
       `JADWAL MATA PELAJARAN: ${subj.name.toUpperCase()} (${subj.code})`,
       `Tahun Pelajaran ${school.academicYear} · Semester ${school.semester}`
     );
-    const head = [['Jam / Waktu', ...school.activeDays]];
-    const body = orderedSlots.map((slot) => {
-      const label = `${slot.jpNumber ? `Jam ke-${slot.jpNumber}` : slot.label}\n${slot.startTime} - ${slot.endTime}`;
-      if (slot.type !== 'lesson') {
-        return [label, ...school.activeDays.map(() => slot.label.toUpperCase())];
+    const head = [[diffDays ? 'Urutan Slot' : 'Jam / Waktu', ...school.activeDays]];
+    const body = alignedRows.map((row) => {
+      if (row.isUniformBreak) {
+        return [`${row.label}\n${row.startTime} - ${row.endTime}`, ...school.activeDays.map(() => row.label.toUpperCase())];
       }
+      const label = diffDays
+        ? `Slot ${row.rowIndex + 1}`
+        : `${row.label}\n${row.startTime} - ${row.endTime}`;
       return [
         label,
         ...school.activeDays.map((day) => {
+          const slot = row.byDay[day];
+          if (!slot) return '-';
+          if (slot.type !== 'lesson') return `${slot.label.toUpperCase()}\n${slot.startTime}-${slot.endTime}`;
+          const timeTag = diffDays ? `${slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} (${slot.startTime}-${slot.endTime})\n` : '';
           const sk = makeSlotKey(day, slot.id);
           const hits: string[] = [];
           for (const cls of classrooms) {
@@ -564,7 +617,7 @@ export function exportScheduleToPdf(
               hits.push(`${cls.name} · ${t?.code || '?'}`);
             }
           }
-          return hits.length > 0 ? hits.join('\n') : '-';
+          return hits.length > 0 ? `${timeTag}${hits.join('\n')}` : `${timeTag}-`;
         }),
       ];
     });

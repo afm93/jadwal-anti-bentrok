@@ -114,6 +114,7 @@ export async function loadSchoolFromFirestore(uid: string): Promise<SchoolDataSt
       activeDays: Array.isArray(sData.activeDays) ? sData.activeDays : ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat'],
       jpDurationMinutes: Number(sData.jpDurationMinutes || 40),
       timeSlots: Array.isArray(sData.timeSlots) ? sData.timeSlots : [],
+      daySchedules: sData.daySchedules && typeof sData.daySchedules === 'object' ? sData.daySchedules : undefined,
     };
 
     const [subjSnap, teachSnap, classSnap, asgSnap, schedSnap] = await Promise.all([
@@ -215,6 +216,7 @@ export async function saveSchoolConfig(uid: string, school: SchoolConfig): Promi
       activeDays: school.activeDays.slice(0, 7),
       jpDurationMinutes: Math.max(15, Math.min(120, Math.round(school.jpDurationMinutes || 40))),
       timeSlots: school.timeSlots.slice(0, 20),
+      ...(school.daySchedules ? { daySchedules: school.daySchedules } : {}),
       updatedAt: serverTimestamp(),
     };
     if (!snap.exists()) {

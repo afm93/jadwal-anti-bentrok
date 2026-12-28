@@ -9,7 +9,7 @@ import {
   Teacher,
   generateId,
 } from '../types';
-import { getLessonSlots, getTeacherLoadMap } from '../lib/scheduler';
+import { getTeacherLoadMap, getWeeklyCapacity } from '../lib/scheduler';
 
 interface Props {
   school: SchoolConfig;
@@ -45,7 +45,7 @@ export const ClassesAssignmentsView: React.FC<Props> = ({
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const classById = useMemo(() => new Map(classrooms.map((c) => [c.id, c])), [classrooms]);
   const weeklyCapacity = useMemo(
-    () => school.activeDays.length * getLessonSlots(school).length,
+    () => getWeeklyCapacity(school),
     [school]
   );
   const loadMap = useMemo(

@@ -28,8 +28,10 @@ import {
   analyzeFeasibility,
   canPlaceSingle,
   detectConflicts,
-  getAllOrderedSlots,
+  getDayAlignedRows,
+  getLessonSlotsForDay,
   getTeacherMaxJp,
+  hasDifferentDayStructures,
   resolveRoomPool,
 } from '../lib/scheduler';
 
@@ -82,7 +84,8 @@ export const ScheduleBuilderView: React.FC<Props> = ({
 
   const activeClassId = classById.has(selectedClassId) ? selectedClassId : classrooms[0]?.id || '';
   const activeClass = classById.get(activeClassId);
-  const orderedSlots = useMemo(() => getAllOrderedSlots(school), [school]);
+  const alignedRows = useMemo(() => getDayAlignedRows(school), [school]);
+  const diffDays = useMemo(() => hasDifferentDayStructures(school), [school]);
 
   const feasibility = useMemo(
     () => analyzeFeasibility(school, teachers, subjects, classrooms, assignments),
@@ -357,41 +360,92 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                 <thead>
                   <tr>
                     <th className="p-2.5 border-b border-r border-slate-200 bg-slate-50 text-left font-semibold text-slate-700 w-32">
-                      Jam / Waktu
+                      {diffDays ? 'Urutan Slot' : 'Jam / Waktu'}
                     </th>
                     {school.activeDays.map((day) => (
                       <th key={day} className="p-2.5 border-b border-r last:border-r-0 border-slate-200 bg-slate-50 text-center font-semibold text-slate-800">
-                        {day}
+                        <div>{day}</div>
+                        {diffDays && (
+                          <div className="text-[10px] font-mono font-normal text-slate-500 tabular-nums">
+                            {getLessonSlotsForDay(school, day).length} JP
+                          </div>
+                        )}
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {orderedSlots.map((slot) => {
-                    if (slot.type !== 'lesson') {
+                  {alignedRows.map((row) => {
+                    if (row.isUniformBreak) {
                       return (
-                        <tr key={slot.id} className="bg-amber-50/50">
+                        <tr key={`row-${row.rowIndex}`} className="bg-amber-50/50">
                           <td className="p-2 border-b border-r border-slate-200 font-mono tabular-nums text-[11px] text-amber-900">
-                            <div className="font-semibold">{slot.label}</div>
-                            <div className="text-amber-700">{slot.startTime}-{slot.endTime}</div>
+                            <div className="font-semibold">{row.label}</div>
+                            <div className="text-amber-700">{row.startTime}-{row.endTime}</div>
                           </td>
                           <td
                             colSpan={school.activeDays.length}
                             className="p-2 border-b border-slate-200 text-center text-[11px] font-medium text-amber-800"
                           >
-                            {slot.label} ({slot.startTime} - {slot.endTime})
+                            {row.label} ({row.startTime} - {row.endTime})
                           </td>
                         </tr>
                       );
                     }
 
                     return (
-                      <tr key={slot.id}>
+                      <tr key={`row-${row.rowIndex}`}>
                         <td className="p-2.5 border-b border-r border-slate-200 bg-slate-50/50 font-mono tabular-nums align-top">
-                          <div className="font-semibold text-slate-900">JP {slot.jpNumber}</div>
-                          <div className="text-[11px] text-slate-500">{slot.startTime}-{slot.endTime}</div>
+                          {diffDays ? (
+                            <>
+                              <div className="font-semibold text-slate-900">Slot {row.rowIndex + 1}</div>
+                              <div className="text-[10px] text-slate-500">Per hari</div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="font-semibold text-slate-900">{row.label}</div>
+                              <div className="text-[11px] text-slate-500">{row.startTime}-{row.endTime}</div>
+                            </>
+                          )}
                         </td>
                         {school.activeDays.map((day) => {
+                          const slot = row.byDay[day];
+                          if (!slot) {
+                            return (
+                              <td
+                                key={`${day}-${row.rowIndex}`}
+                                className="p-1.5 border-b border-r last:border-r-0 border-slate-200 bg-slate-50/40 align-middle text-center"
+                              >
+                                <span className="text-[10px] text-slate-400">Selesai</span>
+                              </td>
+                            );
+                          }
+
+                          if (slot.type !== 'lesson') {
+                            const isActivity = slot.type === 'activity';
+                            return (
+                              <td
+                                key={`${day}-${slot.id}`}
+                                className={`p-1.5 border-b border-r last:border-r-0 border-slate-200 align-middle ${
+                                  isActivity ? 'bg-slate-100/80' : 'bg-amber-50/70'
+                                }`}
+                              >
+                                <div
+                                  className={`min-h-[60px] px-2 py-1.5 rounded-lg border flex flex-col items-center justify-center text-center ${
+                                    isActivity
+                                      ? 'border-slate-200 text-slate-700'
+                                      : 'border-amber-200 text-amber-800'
+                                  }`}
+                                >
+                                  <div className="text-[11px] font-semibold leading-tight">{slot.label}</div>
+                                  <div className="text-[10px] font-mono tabular-nums opacity-80 mt-0.5">
+                                    {slot.startTime}-{slot.endTime}
+                                  </div>
+                                </div>
+                              </td>
+                            );
+                          }
+
                           const sk = makeSlotKey(day, slot.id);
                           const cell = schedule[activeClassId]?.[sk];
                           const subj = cell ? subjectById.get(cell.subjectId) : undefined;
@@ -418,6 +472,11 @@ export const ScheduleBuilderView: React.FC<Props> = ({
                                     : 'bg-white border-dashed border-slate-200 hover:border-teal-400 hover:bg-teal-50/30 text-slate-400'
                                 }`}
                               >
+                                {diffDays && (
+                                  <div className="text-[9px] font-mono tabular-nums opacity-70 mb-1 leading-none">
+                                    {slot.jpNumber ? `JP ${slot.jpNumber}` : slot.label} · {slot.startTime}-{slot.endTime}
+                                  </div>
+                                )}
                                 {cell ? (
                                   <>
                                     <div className="flex items-start justify-between gap-1">

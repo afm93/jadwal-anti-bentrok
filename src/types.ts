@@ -31,6 +31,8 @@ export interface SchoolConfig {
   activeDays: DayName[];
   jpDurationMinutes: number;
   timeSlots: TimeSlot[];
+  /** Optional per-day lesson/break structures for Senin - Sabtu */
+  daySchedules?: Partial<Record<DayName, TimeSlot[]>>;
 }
 
 export type SubjectColorKey =

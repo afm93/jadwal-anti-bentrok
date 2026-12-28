@@ -20,7 +20,7 @@ import {
   Subject,
   Teacher,
 } from '../types';
-import { analyzeFeasibility, detectConflicts, getLessonSlots, getTeacherLoadMap } from '../lib/scheduler';
+import { analyzeFeasibility, detectConflicts, getWeeklyCapacity, getTeacherLoadMap } from '../lib/scheduler';
 
 interface Props {
   school: SchoolConfig;
@@ -73,7 +73,7 @@ export const DashboardView: React.FC<Props> = ({
     return sum;
   }, [schedule]);
 
-  const weeklyCap = school.activeDays.length * getLessonSlots(school).length;
+  const weeklyCap = getWeeklyCapacity(school);
   const hardConflicts = conflicts.filter((c) => c.severity === 'error');
   const multiSubjectTeachers = teachers.filter((t) => {
     const load = loadMap.get(t.id);

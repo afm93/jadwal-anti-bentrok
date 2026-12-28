@@ -11,7 +11,7 @@ import {
   generateId,
   makeSlotKey,
 } from '../types';
-import { getLessonSlots, getTeacherLoadMap } from '../lib/scheduler';
+import { getLessonSlotsForDay, getMaxLessonSlotsPerDay, getTeacherLoadMap } from '../lib/scheduler';
 
 interface Props {
   school: SchoolConfig;
@@ -55,7 +55,7 @@ export const TeachersSubjectsView: React.FC<Props> = ({
     () => getTeacherLoadMap(school, teachers, assignments, schedule),
     [school, teachers, assignments, schedule]
   );
-  const lessonSlots = useMemo(() => getLessonSlots(school), [school]);
+  const maxLessonRows = useMemo(() => getMaxLessonSlotsPerDay(school), [school]);
 
   const filteredTeachers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -146,8 +146,8 @@ export const TeachersSubjectsView: React.FC<Props> = ({
 
   const toggleDayUnavailable = (day: SchoolConfig['activeDays'][number]) => {
     if (!availabilityTeacher) return;
-    const dayKeys = lessonSlots.map((s) => makeSlotKey(day, s.id));
-    const allBlocked = dayKeys.every((k) => availabilityTeacher.unavailableSlots.includes(k));
+    const dayKeys = getLessonSlotsForDay(school, day).map((s) => makeSlotKey(day, s.id));
+    const allBlocked = dayKeys.length > 0 && dayKeys.every((k) => availabilityTeacher.unavailableSlots.includes(k));
     const next = allBlocked
       ? availabilityTeacher.unavailableSlots.filter((k) => !dayKeys.includes(k))
       : Array.from(new Set([...availabilityTeacher.unavailableSlots, ...dayKeys]));
@@ -587,13 +587,20 @@ export const TeachersSubjectsView: React.FC<Props> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {lessonSlots.map((slot) => (
-                    <tr key={slot.id}>
-                      <td className="p-2 border border-slate-200 bg-slate-50 font-mono tabular-nums text-slate-700">
-                        <div>JP {slot.jpNumber}</div>
-                        <div className="text-[11px] text-slate-500">{slot.startTime}-{slot.endTime}</div>
+                  {Array.from({ length: maxLessonRows }).map((_, rowIdx) => (
+                    <tr key={rowIdx}>
+                      <td className="p-2 border border-slate-200 bg-slate-50 font-mono tabular-nums text-slate-700 font-semibold">
+                        JP {rowIdx + 1}
                       </td>
                       {school.activeDays.map((day) => {
+                        const slot = getLessonSlotsForDay(school, day)[rowIdx];
+                        if (!slot) {
+                          return (
+                            <td key={`${day}_${rowIdx}`} className="p-1 border border-slate-200 bg-slate-50 text-center text-[10px] text-slate-400">
+                              —
+                            </td>
+                          );
+                        }
                         const sk = makeSlotKey(day, slot.id);
                         const blocked = availabilityTeacher.unavailableSlots.includes(sk);
                         return (
@@ -601,13 +608,14 @@ export const TeachersSubjectsView: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => toggleUnavailableSlot(sk)}
-                              className={`w-full py-2 px-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                              className={`w-full py-1.5 px-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                                 blocked
                                   ? 'bg-red-50 text-red-800 border border-red-200'
                                   : 'bg-white text-slate-600 hover:bg-teal-50 hover:text-teal-800'
                               }`}
                             >
-                              {blocked ? 'Tidak Bisa' : 'Tersedia'}
+                              <div>{blocked ? 'Tidak Bisa' : 'Tersedia'}</div>
+                              <div className="text-[9px] font-mono opacity-75">{slot.startTime}-{slot.endTime}</div>
                             </button>
                           </td>
                         );
