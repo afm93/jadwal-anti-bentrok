@@ -239,12 +239,26 @@ export const ScheduleViewerView: React.FC<Props> = ({
                       <tbody>
                         {alignedRows.map((row) => {
                           if (row.isUniformBreak) {
+                            const isActivity = row.uniformType === 'activity';
+                            const isJam0 = isActivity && /jam\s*ke[-\s]*0|kokurikuler/i.test(row.label);
                             return (
-                              <tr key={`row-${row.rowIndex}`} className="bg-amber-50">
-                                <td className="p-2 border border-slate-300 font-mono text-[11px] font-semibold text-amber-900">
-                                  {row.label} ({row.startTime}-{row.endTime})
+                              <tr
+                                key={`row-${row.rowIndex}`}
+                                className={isJam0 ? 'bg-sky-50' : isActivity ? 'bg-slate-100' : 'bg-amber-50'}
+                              >
+                                <td
+                                  className={`p-2 border border-slate-300 font-mono text-[11px] font-semibold ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-900'
+                                  }`}
+                                >
+                                  {isJam0 ? `JP 0 (${row.startTime}-${row.endTime})` : `${row.label} (${row.startTime}-${row.endTime})`}
                                 </td>
-                                <td colSpan={school.activeDays.length} className="p-2 border border-slate-300 text-center font-semibold text-amber-800 uppercase">
+                                <td
+                                  colSpan={school.activeDays.length}
+                                  className={`p-2 border border-slate-300 text-center font-semibold uppercase ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-800'
+                                  }`}
+                                >
                                   {row.label}
                                 </td>
                               </tr>
@@ -275,11 +289,14 @@ export const ScheduleViewerView: React.FC<Props> = ({
                                   );
                                 }
                                 if (slot.type !== 'lesson') {
+                                  const isJam0 = slot.type === 'activity' && /jam\s*ke[-\s]*0|kokurikuler/i.test(slot.label);
                                   return (
                                     <td
                                       key={day}
                                       className={`p-2 border border-slate-300 text-center align-middle ${
-                                        slot.type === 'activity'
+                                        isJam0
+                                          ? 'bg-sky-50 text-sky-900'
+                                          : slot.type === 'activity'
                                           ? 'bg-slate-100 text-slate-700'
                                           : 'bg-amber-50 text-amber-800'
                                       }`}
@@ -376,12 +393,26 @@ export const ScheduleViewerView: React.FC<Props> = ({
                       <tbody>
                         {alignedRows.map((row) => {
                           if (row.isUniformBreak) {
+                            const isActivity = row.uniformType === 'activity';
+                            const isJam0 = isActivity && /jam\s*ke[-\s]*0|kokurikuler/i.test(row.label);
                             return (
-                              <tr key={`row-${row.rowIndex}`} className="bg-amber-50">
-                                <td className="p-2 border border-slate-300 font-mono text-[11px] font-semibold text-amber-900">
-                                  {row.label}
+                              <tr
+                                key={`row-${row.rowIndex}`}
+                                className={isJam0 ? 'bg-sky-50' : isActivity ? 'bg-slate-100' : 'bg-amber-50'}
+                              >
+                                <td
+                                  className={`p-2 border border-slate-300 font-mono text-[11px] font-semibold ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-900'
+                                  }`}
+                                >
+                                  {isJam0 ? 'JP 0' : row.label}
                                 </td>
-                                <td colSpan={school.activeDays.length} className="p-2 border border-slate-300 text-center font-semibold text-amber-800 uppercase">
+                                <td
+                                  colSpan={school.activeDays.length}
+                                  className={`p-2 border border-slate-300 text-center font-semibold uppercase ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-800'
+                                  }`}
+                                >
                                   {row.label}
                                 </td>
                               </tr>
@@ -412,11 +443,14 @@ export const ScheduleViewerView: React.FC<Props> = ({
                                   );
                                 }
                                 if (slot.type !== 'lesson') {
+                                  const isJam0 = slot.type === 'activity' && /jam\s*ke[-\s]*0|kokurikuler/i.test(slot.label);
                                   return (
                                     <td
                                       key={day}
                                       className={`p-2 border border-slate-300 text-center align-middle ${
-                                        slot.type === 'activity'
+                                        isJam0
+                                          ? 'bg-sky-50 text-sky-900'
+                                          : slot.type === 'activity'
                                           ? 'bg-slate-100 text-slate-700'
                                           : 'bg-amber-50 text-amber-800'
                                       }`}
@@ -539,12 +573,26 @@ export const ScheduleViewerView: React.FC<Props> = ({
                       <tbody>
                         {alignedRows.map((row) => {
                           if (row.isUniformBreak) {
+                            const isActivity = row.uniformType === 'activity';
+                            const isJam0 = isActivity && /jam\s*ke[-\s]*0|kokurikuler/i.test(row.label);
                             return (
-                              <tr key={`row-${row.rowIndex}`} className="bg-amber-50">
-                                <td className="p-2 border border-slate-300 font-mono text-[11px] font-semibold text-amber-900">
-                                  {row.label}
+                              <tr
+                                key={`row-${row.rowIndex}`}
+                                className={isJam0 ? 'bg-sky-50' : isActivity ? 'bg-slate-100' : 'bg-amber-50'}
+                              >
+                                <td
+                                  className={`p-2 border border-slate-300 font-mono text-[11px] font-semibold ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-900'
+                                  }`}
+                                >
+                                  {isJam0 ? 'JP 0' : row.label}
                                 </td>
-                                <td colSpan={school.activeDays.length} className="p-2 border border-slate-300 text-center font-semibold text-amber-800 uppercase">
+                                <td
+                                  colSpan={school.activeDays.length}
+                                  className={`p-2 border border-slate-300 text-center font-semibold uppercase ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-800'
+                                  }`}
+                                >
                                   {row.label}
                                 </td>
                               </tr>
@@ -575,11 +623,14 @@ export const ScheduleViewerView: React.FC<Props> = ({
                                   );
                                 }
                                 if (slot.type !== 'lesson') {
+                                  const isJam0 = slot.type === 'activity' && /jam\s*ke[-\s]*0|kokurikuler/i.test(slot.label);
                                   return (
                                     <td
                                       key={day}
                                       className={`p-2 border border-slate-300 text-center align-middle ${
-                                        slot.type === 'activity'
+                                        isJam0
+                                          ? 'bg-sky-50 text-sky-900'
+                                          : slot.type === 'activity'
                                           ? 'bg-slate-100 text-slate-700'
                                           : 'bg-amber-50 text-amber-800'
                                       }`}
@@ -690,12 +741,26 @@ export const ScheduleViewerView: React.FC<Props> = ({
                       <tbody>
                         {alignedRows.map((row) => {
                           if (row.isUniformBreak) {
+                            const isActivity = row.uniformType === 'activity';
+                            const isJam0 = isActivity && /jam\s*ke[-\s]*0|kokurikuler/i.test(row.label);
                             return (
-                              <tr key={`row-${row.rowIndex}`} className="bg-amber-50">
-                                <td className="p-2 border border-slate-300 font-mono text-[11px] font-semibold text-amber-900">
-                                  {row.label}
+                              <tr
+                                key={`row-${row.rowIndex}`}
+                                className={isJam0 ? 'bg-sky-50' : isActivity ? 'bg-slate-100' : 'bg-amber-50'}
+                              >
+                                <td
+                                  className={`p-2 border border-slate-300 font-mono text-[11px] font-semibold ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-900'
+                                  }`}
+                                >
+                                  {isJam0 ? 'JP 0' : row.label}
                                 </td>
-                                <td colSpan={school.activeDays.length} className="p-2 border border-slate-300 text-center font-semibold text-amber-800 uppercase">
+                                <td
+                                  colSpan={school.activeDays.length}
+                                  className={`p-2 border border-slate-300 text-center font-semibold uppercase ${
+                                    isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-800'
+                                  }`}
+                                >
                                   {row.label}
                                 </td>
                               </tr>
@@ -726,11 +791,14 @@ export const ScheduleViewerView: React.FC<Props> = ({
                                   );
                                 }
                                 if (slot.type !== 'lesson') {
+                                  const isJam0 = slot.type === 'activity' && /jam\s*ke[-\s]*0|kokurikuler/i.test(slot.label);
                                   return (
                                     <td
                                       key={day}
                                       className={`p-2 border border-slate-300 text-center align-middle ${
-                                        slot.type === 'activity'
+                                        isJam0
+                                          ? 'bg-sky-50 text-sky-900'
+                                          : slot.type === 'activity'
                                           ? 'bg-slate-100 text-slate-700'
                                           : 'bg-amber-50 text-amber-800'
                                       }`}
@@ -817,17 +885,30 @@ export const ScheduleViewerView: React.FC<Props> = ({
                     const sk = makeSlotKey(day, slot.id);
                     if (slot.type !== 'lesson') {
                       const isActivity = slot.type === 'activity';
+                      const isJam0 = isActivity && /jam\s*ke[-\s]*0|kokurikuler/i.test(slot.label);
                       return (
-                        <tr key={sk} className={isActivity ? 'bg-slate-100' : 'bg-amber-50'}>
+                        <tr
+                          key={sk}
+                          className={isJam0 ? 'bg-sky-50' : isActivity ? 'bg-slate-100' : 'bg-amber-50'}
+                        >
                           {sIdx === 0 && (
                             <td rowSpan={daySlots.length} className="p-2 border border-slate-300 font-bold text-slate-900 bg-slate-50 align-top">
                               {day}
                             </td>
                           )}
-                          <td className={`p-1.5 border border-slate-300 font-mono text-[10px] ${isActivity ? 'text-slate-700' : 'text-amber-900'}`}>
-                            {slot.label}
+                          <td
+                            className={`p-1.5 border border-slate-300 font-mono text-[10px] ${
+                              isJam0 ? 'font-semibold text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-900'
+                            }`}
+                          >
+                            {isJam0 ? 'JP 0' : slot.label}
                           </td>
-                          <td colSpan={Math.max(1, classrooms.length)} className={`p-1.5 border border-slate-300 text-center text-[10px] font-semibold uppercase ${isActivity ? 'text-slate-700' : 'text-amber-800'}`}>
+                          <td
+                            colSpan={Math.max(1, classrooms.length)}
+                            className={`p-1.5 border border-slate-300 text-center text-[10px] font-semibold uppercase ${
+                              isJam0 ? 'text-sky-900' : isActivity ? 'text-slate-700' : 'text-amber-800'
+                            }`}
+                          >
                             {slot.label} ({slot.startTime}-{slot.endTime})
                           </td>
                         </tr>

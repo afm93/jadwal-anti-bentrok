@@ -60,6 +60,7 @@ export interface DayAlignedRow {
   startTime: string;
   endTime: string;
   isUniformBreak: boolean;
+  uniformType?: TimeSlot['type'];
   isUniformLesson: boolean;
   byDay: Partial<Record<DayName, TimeSlot>>;
 }
@@ -90,7 +91,7 @@ export function getDayAlignedRows(school: SchoolConfig): DayAlignedRow[] {
         if (!first) first = s;
         if (s.type === 'lesson') allBreakSame = false;
         else allLesson = false;
-        if (first && (s.label !== first.label || s.startTime !== first.startTime || s.endTime !== first.endTime)) {
+        if (first && (s.type !== first.type || s.label !== first.label || s.startTime !== first.startTime || s.endTime !== first.endTime)) {
           allBreakSame = false;
         }
       } else {
@@ -98,12 +99,14 @@ export function getDayAlignedRows(school: SchoolConfig): DayAlignedRow[] {
         allLesson = false;
       }
     }
+    const isUniformNonLesson = Boolean(first && first.type !== 'lesson' && allBreakSame);
     rows.push({
       rowIndex: i,
       label: first?.type === 'lesson' && first.jpNumber ? `JP ${first.jpNumber}` : first?.label || `Slot ${i + 1}`,
       startTime: first?.startTime || '',
       endTime: first?.endTime || '',
-      isUniformBreak: Boolean(first && first.type !== 'lesson' && allBreakSame),
+      isUniformBreak: isUniformNonLesson,
+      uniformType: isUniformNonLesson ? first?.type : undefined,
       isUniformLesson: Boolean(first && allLesson),
       byDay,
     });
